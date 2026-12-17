@@ -3,3 +3,6 @@ gradlew text eol=lf
 *.bat text eol=crlf
 *.so binary
 *.jar binary
+# Scripts that run inside Linux must keep LF line endings.
+app/src/main/assets/linux/** text eol=lf
+*.sh text eol=lf
