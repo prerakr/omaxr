@@ -1,0 +1,15 @@
+#!/bin/sh
+# Tells omaxr, the Quest app this Linux runs in, that a terminal wants attention: it marks the tab and
+# plays a chime. Called by Claude Code's hooks (~/.claude/settings.json) and by the shell after a long
+# command (/etc/profile.d/omaxr.sh). omaxr installs this file and puts it back on each start.
+#
+# Usage: notify waiting|done|finished [message]
+[ -n "$OMAXR_TERMINAL" ] || exit 0
+kind=$1
+shift
+msg="$*"
+if [ -z "$msg" ] && [ ! -t 0 ]; then
+  # Claude Code passes the event as JSON on stdin; keep its "message", if it has one.
+  msg=$(tr -d '\n' | sed -n 's/.*"message"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+fi
+printf '%s %s %s\n' "$OMAXR_TERMINAL" "$kind" "$msg" >> /root/.omaxr/events

@@ -38,8 +38,8 @@ class Proot(context: Context) {
     File(rootfs, "var/lib/pacman/db.lck").delete()
   }
 
-  /** argv for proot running [guestArgv] inside the rootfs, argv[0] included. */
-  fun argv(guestArgv: List<String>): List<String> =
+  /** argv for proot running [guestArgv] inside the rootfs, argv[0] included, with [extraEnv] set. */
+  fun argv(guestArgv: List<String>, extraEnv: List<String> = emptyList()): List<String> =
       listOf(
           prootBinary.path,
           "--kill-on-exit",
@@ -71,7 +71,7 @@ class Proot(context: Context) {
           "COLORTERM=truecolor",
           "PATH=/usr/local/sbin:/usr/local/bin:/usr/bin:/usr/sbin:/root/.local/bin",
           "DISABLE_AUTOUPDATER=1",
-      ) + guestArgv
+      ) + extraEnv + guestArgv
 
   /** Environment for the proot process itself (not the guest: env -i above clears it). */
   fun env(): List<String> {

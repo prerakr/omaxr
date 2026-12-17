@@ -52,6 +52,64 @@ object Workspace : TerminalSessionClient {
   private var nextTerminal = 1
   private var nextPanel = 1
 
+  /**
+   * What a tab has to tell you, least to most urgent. Output: something printed while it was out of
+   * sight. Done: Claude Code finished, or a long command did. Waiting: Claude Code needs an answer.
+   */
+  enum class Alert { None, Output, Done, Waiting }
+
+  private val alerts = HashMap<Int, Alert>()
+  private val alertMessages = HashMap<Int, String>()
+  private var watcher: Alerts.Watcher? = null
+
+  fun alert(terminal: Int) = alerts[terminal] ?: Alert.None
+
+  fun alertMessage(terminal: Int): String? = alertMessages[terminal]
+
+  /** Showing in some panel right now. */
+  private fun visible(terminal: Int) = panels.any { it.selected == terminal }
+
+  private fun setAlert(terminal: Int, alert: Alert, message: String? = null) {
+    if (alert == Alert.None) {
+      if (alerts.remove(terminal) == null) return
+      alertMessages.remove(terminal)
+    } else {
+      alerts[terminal] = alert
+      if (message.isNullOrBlank()) alertMessages.remove(terminal) else alertMessages[terminal] = message
+    }
+    changed()
+  }
+
+  /** You typed into or sent something to [terminal]: whatever it was waiting for has its answer. */
+  fun noteInput(terminal: Int) = setAlert(terminal, Alert.None)
+
+  private fun onLinuxEvent(terminal: Int, kind: String, message: String) {
+    Log.i(TAG, "terminal $terminal: $kind $message")
+    if (sessions[terminal] == null) return // a tab closed since
+    when (kind) {
+      "waiting" -> {
+        // Claude Code also nags after a minute idle at its prompt; the Done mark already says that.
+        if (message.contains("waiting for your input", ignoreCase = true)) return
+        setAlert(terminal, Alert.Waiting, message.ifBlank { "Claude Code needs you" })
+        Alerts.Chime.waiting()
+      }
+      "done", "finished" -> {
+        if (alert(terminal) == Alert.Waiting) setAlert(terminal, Alert.None)
+        if (!visible(terminal)) setAlert(terminal, Alert.Done, message.ifBlank { "Claude Code finished" })
+        Alerts.Chime.done()
+      }
+    }
+  }
+
+  /** Once Linux is installed: the hooks inside it, and the watch on what they report. */
+  private fun startAlerts() {
+    if (watcher != null) return
+    val w = Alerts.Watcher(proot) { t, kind, message -> main.post { onLinuxEvent(t, kind, message) } }
+    watcher = w
+    w.start()
+    thread(name = "alerts-install") { Alerts.install(app, proot) }
+  }
+
   /** The terminal last touched, where debug input and voice requests go. */
   var active = 0
 
@@ -82,6 +140,7 @@ object Workspace : TerminalSessionClient {
           phase == Phase.Ready -> "Arch Linux"
           else -> "Android shell · Arch Linux not installed"
         }
+    if (phase == Phase.Ready && proot.available) startAlerts()
   }
 
   fun installLinux() {
@@ -94,6 +153,7 @@ object Workspace : TerminalSessionClient {
         bootstrap.install { line -> update(line) }
         phase = Phase.Ready
         update("Arch Linux")
+        main.post { startAlerts() }
         main.post { sessions.keys.toList().forEach { restartSession(it) } }
       } catch (e: Throwable) {
         Log.e(TAG, "install failed", e)
@@ -119,6 +179,7 @@ object Workspace : TerminalSessionClient {
    * Call on the main thread.
    */
   fun sendPrompt(terminal: Int, text: String) {
+    noteInput(terminal)
     val s = session(terminal)
     if (text.isNotEmpty()) s.emulator?.paste(text) ?: s.write(text)
     // Give the app a moment to take the paste before Enter, so Enter isn't read as part of it.
@@ -127,6 +188,7 @@ object Workspace : TerminalSessionClient {
 
   /** Starts Claude Code in [terminal]. Needs Arch Linux and Claude Code installed. */
   fun startClaude(terminal: Int) {
+    noteInput(terminal)
     session(terminal).write("claude\r")
   }
 
@@ -135,6 +197,7 @@ object Workspace : TerminalSessionClient {
    * next two arm and confirm the exit. Any press that reaches the shell only cancels its empty line.
    */
   fun exitClaude(terminal: Int) {
+    noteInput(terminal)
     val s = session(terminal)
     for (i in 0 until 3) main.postDelayed({ s.write("\u0003") }, i * 250L)
   }
@@ -189,6 +252,8 @@ object Workspace : TerminalSessionClient {
     if (terminal !in panel.terminals) return
     panel.selected = terminal
     active = terminal
+    // Seen now; only an answer clears Waiting.
+    if (alert(terminal) != Alert.Waiting) setAlert(terminal, Alert.None)
     changed()
   }
 
@@ -200,11 +265,14 @@ object Workspace : TerminalSessionClient {
     val index = panel.terminals.indexOf(terminal)
     if (index < 0) return
     sessions.remove(terminal)?.finishIfRunning()
+    alerts.remove(terminal)
+    alertMessages.remove(terminal)
     panel.terminals.removeAt(index)
     when {
       panel.terminals.isNotEmpty() -> {
         if (panel.selected == terminal) panel.selected = panel.terminals[minOf(index, panel.terminals.size - 1)]
         active = panel.selected
+        if (alert(panel.selected) != Alert.Waiting) setAlert(panel.selected, Alert.None)
         changed()
       }
       panels.size > 1 -> closePanel(panel)
@@ -238,7 +306,7 @@ object Workspace : TerminalSessionClient {
     val s =
         if (phase == Phase.Ready && proot.available) {
           proot.prepare()
-          val argv = proot.argv(listOf("/bin/sh", "-c", Bootstrap.FIRST_RUN_SCRIPT))
+          val argv = proot.argv(listOf("/bin/sh", "-c", Bootstrap.FIRST_RUN_SCRIPT), listOf("OMAXR_TERMINAL=$terminal"))
           TerminalSession(
               argv[0], proot.filesDir.path, argv.toTypedArray(), proot.env().toTypedArray(), 5000, this)
         } else {
@@ -262,6 +330,8 @@ object Workspace : TerminalSessionClient {
   // TerminalSessionClient
   override fun onTextChanged(changedSession: TerminalSession) {
     screenListeners.forEach { it(changedSession) }
+    val terminal = sessions.entries.firstOrNull { it.value === changedSession }?.key ?: return
+    if (!visible(terminal) && alert(terminal) == Alert.None) setAlert(terminal, Alert.Output)
   }
 
   override fun onTitleChanged(changedSession: TerminalSession) {

@@ -182,6 +182,7 @@ class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener {
       placement.reset()
     }
     intent.getStringExtra("type")?.let { text ->
+      Workspace.noteInput(Workspace.active)
       Workspace.session(Workspace.active).write(text.replace("\\n", "\r"))
     }
   }

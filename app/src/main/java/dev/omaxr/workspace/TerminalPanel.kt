@@ -35,6 +35,7 @@ class TerminalPanel(context: Context, private val tabs: Workspace.Tabs) : Linear
   private val statusRow = LinearLayout(context)
   private val tabStrip = LinearLayout(context)
   private var closeArmed = 0
+  private var tabsShown = ""
   private val action = Button(context)
   private var ctrl = false
   private val ctrlKey = Button(context)
@@ -58,7 +59,7 @@ class TerminalPanel(context: Context, private val tabs: Workspace.Tabs) : Linear
 
   init {
     orientation = VERTICAL
-    setBackgroundColor(BACKGROUND)
+    background = frame(waiting = false)
     setPadding(dp(12), dp(10), dp(12), dp(10))
 
     val header = LinearLayout(context).apply {
@@ -213,9 +214,18 @@ class TerminalPanel(context: Context, private val tabs: Workspace.Tabs) : Linear
       else -> action.visibility = GONE
     }
     // Once Linux is ready the status line only takes room when there is something to say.
-    val quiet = Workspace.phase == Workspace.Phase.Ready && !exited
-    status.text = if (exited) "Shell exited" else Workspace.status
+    val waiting = Workspace.alert(tabs.selected) == Workspace.Alert.Waiting
+    val quiet = Workspace.phase == Workspace.Phase.Ready && !exited && !waiting
+    status.text =
+        when {
+          exited -> "Shell exited"
+          waiting -> Workspace.alertMessage(tabs.selected) ?: "Claude Code needs you"
+          else -> Workspace.status
+        }
+    status.setTextColor(if (waiting) WAITING else Color.rgb(200, 210, 230))
     statusRow.visibility = if (quiet) GONE else VISIBLE
+    // A panel with any tab waiting on you stands out from across the room.
+    background = frame(tabs.terminals.any { Workspace.alert(it) == Workspace.Alert.Waiting })
     val ready = if (Workspace.phase == Workspace.Phase.Ready) VISIBLE else GONE
     claude.visibility = ready
     exit.visibility = ready
@@ -264,12 +274,36 @@ class TerminalPanel(context: Context, private val tabs: Workspace.Tabs) : Linear
   }
 
   private fun renderTabs() {
+    // Programs retitle the window often (Claude Code animates its title): rebuild only on a change.
+    val shown = tabs.terminals.joinToString("|") { "$it ${Workspace.title(it)} ${Workspace.alert(it)}" } + " ${tabs.selected} $closeArmed"
+    if (shown == tabsShown) return
+    tabsShown = shown
     tabStrip.removeAllViews()
     for (t in tabs.terminals) {
       val selected = t == tabs.selected
-      val tab = smallButton(Workspace.title(t)) { Workspace.selectTab(tabs, t) }
-      tab.setTextColor(if (selected) Color.WHITE else Color.rgb(150, 156, 172))
-      tab.background = rounded(if (selected) Color.rgb(64, 70, 92) else Color.rgb(30, 32, 42))
+      val alert = Workspace.alert(t)
+      val mark =
+          when (alert) {
+            Workspace.Alert.Waiting -> "● "
+            Workspace.Alert.Done -> "✓ "
+            Workspace.Alert.Output -> "• "
+            Workspace.Alert.None -> ""
+          }
+      val tab = smallButton(mark + Workspace.title(t)) { Workspace.selectTab(tabs, t) }
+      tab.setTextColor(
+          when (alert) {
+            Workspace.Alert.Waiting -> Color.rgb(30, 20, 10)
+            Workspace.Alert.Done -> DONE
+            Workspace.Alert.Output -> ACCENT
+            Workspace.Alert.None -> if (selected) Color.WHITE else Color.rgb(150, 156, 172)
+          })
+      tab.background =
+          rounded(
+              when {
+                alert == Workspace.Alert.Waiting -> WAITING
+                selected -> Color.rgb(64, 70, 92)
+                else -> Color.rgb(30, 32, 42)
+              })
       tabStrip.addView(tab, headerParams())
       if (!selected) continue
       if (tabs.terminals.size > 1) tabStrip.addView(smallButton("↗") { Workspace.popOut(tabs, t) }, headerParams())
@@ -325,6 +359,7 @@ class TerminalPanel(context: Context, private val tabs: Workspace.Tabs) : Linear
   }
 
   private fun send(keyCode: Int) {
+    Workspace.noteInput(tabs.selected)
     terminal.onKeyDown(keyCode, KeyEvent(KeyEvent.ACTION_DOWN, keyCode))
     terminal.onKeyUp(keyCode, KeyEvent(KeyEvent.ACTION_UP, keyCode))
   }
@@ -347,6 +382,13 @@ class TerminalPanel(context: Context, private val tabs: Workspace.Tabs) : Linear
     (b.layoutParams as? MarginLayoutParams)?.setMargins(dp(3), dp(3), dp(3), dp(3))
   }
 
+  /** The panel's background, outlined while one of its tabs waits on you. */
+  private fun frame(waiting: Boolean) =
+      android.graphics.drawable.GradientDrawable().apply {
+        setColor(BACKGROUND)
+        if (waiting) setStroke(dp(5), WAITING)
+      }
+
   private fun rounded(color: Int) =
       android.graphics.drawable.GradientDrawable().apply {
         cornerRadius = dp(8).toFloat()
@@ -362,6 +404,8 @@ class TerminalPanel(context: Context, private val tabs: Workspace.Tabs) : Linear
     private val ACCENT = Color.rgb(120, 200, 255)
     private val KEY_TEXT = Color.rgb(220, 226, 240)
     private val KEY_BACKGROUND = Color.rgb(44, 46, 58)
+    private val WAITING = Color.rgb(240, 150, 50)
+    private val DONE = Color.rgb(120, 220, 140)
     private const val FONT_KEY = "font_sp"
     private const val DEFAULT_FONT_SP = 15
     private const val MIN_FONT_SP = 8
@@ -385,7 +429,10 @@ class TerminalPanel(context: Context, private val tabs: Workspace.Tabs) : Linear
 
   override fun copyModeChanged(copyMode: Boolean) {}
 
-  override fun onKeyDown(keyCode: Int, e: KeyEvent?, session: TerminalSession?) = false
+  override fun onKeyDown(keyCode: Int, e: KeyEvent?, session: TerminalSession?): Boolean {
+    Workspace.noteInput(tabs.selected)
+    return false
+  }
 
   override fun onKeyUp(keyCode: Int, e: KeyEvent?) = false
 
@@ -406,7 +453,10 @@ class TerminalPanel(context: Context, private val tabs: Workspace.Tabs) : Linear
 
   override fun readFnKey() = false
 
-  override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession?) = false
+  override fun onCodePoint(codePoint: Int, ctrlDown: Boolean, session: TerminalSession?): Boolean {
+    Workspace.noteInput(tabs.selected)
+    return false
+  }
 
   override fun onEmulatorSet() {}
 
