@@ -175,7 +175,8 @@ class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener, ControlP
    * `--es prompt '...'` sends a prompt as the prompt bar does; `--ez listen true` taps the mic;
    * `--ez place true` places the panels again around where the headset is now; `--ez tab true` and
    * `--ez panel true` open a tab or a panel next to the terminal last used; `--ez menu true` toggles
-   * the control panel, as ☰ does.
+   * the control panel, as ☰ does; `--es control shell|claude|bring|widget-here|widget-desk|arrange|close-all`
+   * does what the control panel's buttons do.
    */
   private fun handleDebugIntent(intent: Intent?) {
     if (!BuildConfig.DEBUG || intent == null) return
@@ -186,6 +187,17 @@ class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener, ControlP
     if (intent.getBooleanExtra("tab", false)) panelOfActive?.let { Workspace.newTab(it) }
     if (intent.getBooleanExtra("panel", false)) Workspace.newPanel(panelOfActive)
     if (intent.getBooleanExtra("menu", false)) toggleControlPanel()
+    intent.getStringExtra("control")?.let { action ->
+      when (action) {
+        "shell" -> newTerminal(Workspace.TabType.Shell)
+        "claude" -> newTerminal(Workspace.TabType.Claude)
+        "bring" -> Workspace.panels.firstOrNull()?.let { bringHere(it) }
+        "widget-here" -> bringWidgetHere()
+        "widget-desk" -> widgetToDesk()
+        "arrange" -> arrange()
+        "close-all" -> Workspace.panels.toList().forEach { Workspace.closePanel(it) }
+      }
+    }
     if (intent.getBooleanExtra("listen", false)) Workspace.listenRequest?.invoke()
     if (intent.getBooleanExtra("place", false)) {
       terminalPlaced = false
@@ -292,7 +304,7 @@ class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener, ControlP
         when {
           source != null && head != null -> beside(source, head)
           source != null -> Pose(source.t + source.q * Vector3(TERMINAL_WIDTH_M + PANEL_GAP_M, 0f, 0f), source.q)
-          head != null -> Placement.facing(head, head.t + Placement.forward(head) * 1.0f)
+          head != null -> freeSpot(Placement.facing(head, head.t + Placement.forward(head) * 1.0f), head)
           else -> Pose(Vector3(0f, 1.25f, 1.1f))
         }
     spawnTerminal(panel, pose)
@@ -304,7 +316,10 @@ class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener, ControlP
     if (terminals.isEmpty()) showControlPanel()
   }
 
-  private fun toggleControlPanel() = if (controlShown) closeControlPanel() else showControlPanel()
+  private fun toggleControlPanel() {
+    Log.i(TAG, "menu button: control panel ${if (controlShown) "closes" else "opens"}")
+    if (controlShown) closeControlPanel() else showControlPanel()
+  }
 
   /** In front of the user, a little below eye level and nearer than the terminals, tilted to face them. */
   private fun showControlPanel(at: Pose? = Placement.head(systemManager)) {
@@ -333,7 +348,15 @@ class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener, ControlP
   override fun bringHere(panel: Workspace.Tabs) {
     val head = Placement.head(systemManager) ?: return
     closeControlPanel()
-    terminals[panel.id]?.setComponent(Transform(Placement.facing(head, head.t + Placement.forward(head) * 1.0f)))
+    val entity = terminals[panel.id] ?: return
+    // Step aside from the others, so it doesn't land inside one already there.
+    val others = terminals.filterKeys { it != panel.id }.values
+    var pose = Placement.facing(head, head.t + Placement.forward(head) * 1.0f)
+    repeat(6) {
+      if (others.none { (it.getComponent<Transform>().transform.t - pose.t).length() < TERMINAL_WIDTH_M * 0.8f }) return@repeat
+      pose = beside(pose, head)
+    }
+    entity.setComponent(Transform(pose))
   }
 
   override fun bringWidgetHere() {
@@ -355,6 +378,19 @@ class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener, ControlP
     terminalPlaced = false
     widgetPlaced = false
     placement.reset()
+  }
+
+  /** [pose], or the first place to its right (as seen from [head]) that no terminal panel already takes. */
+  private fun freeSpot(pose: Pose, head: Pose): Pose {
+    var p = pose
+    repeat(6) {
+      val taken = terminals.values.any { e ->
+        (e.getComponent<Transform>().transform.t - p.t).length() < TERMINAL_WIDTH_M * 0.8f
+      }
+      if (!taken) return p
+      p = beside(p, head)
+    }
+    return p
   }
 
   /** To the user's right of a panel at [pose], as seen from [head], turned to face them. */

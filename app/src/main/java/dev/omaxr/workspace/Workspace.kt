@@ -53,6 +53,8 @@ object Workspace : TerminalSessionClient {
   }
 
   private val startups = HashMap<Int, String>()
+  /** Startup commands waiting for their shell's first output: a session drops writes until it runs. */
+  private val pendingStartups = HashMap<TerminalSession, String>()
   private var startedPanels = false
 
   /** Every terminal panel, oldest first. Change it only through the functions below. */
@@ -339,8 +341,7 @@ object Workspace : TerminalSessionClient {
               this)
         }
     sessions[terminal] = s
-    // Typed now, read by the shell once it is up.
-    startups.remove(terminal)?.let { if (phase == Phase.Ready) s.write("$it\r") }
+    startups.remove(terminal)?.let { if (phase == Phase.Ready) pendingStartups[s] = it }
     return s
   }
 
@@ -350,6 +351,8 @@ object Workspace : TerminalSessionClient {
 
   // TerminalSessionClient
   override fun onTextChanged(changedSession: TerminalSession) {
+    // The shell is up; anything typed now waits in the terminal until it reads it.
+    pendingStartups.remove(changedSession)?.let { changedSession.write("$it\r") }
     screenListeners.forEach { it(changedSession) }
     val terminal = sessions.entries.firstOrNull { it.value === changedSession }?.key ?: return
     if (!visible(terminal) && alert(terminal) == Alert.None) setAlert(terminal, Alert.Output)

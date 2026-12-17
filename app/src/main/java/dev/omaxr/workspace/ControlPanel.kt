@@ -43,7 +43,8 @@ class ControlPanel(context: Context, private val actions: Actions) : LinearLayou
     background =
         GradientDrawable().apply {
           cornerRadius = dp(20).toFloat()
-          setColor(Color.argb(245, 16, 16, 22))
+          // Opaque: a translucent panel lets whatever stands behind it show through the text.
+          setColor(Color.rgb(16, 16, 22))
           setStroke(dp(1), Color.argb(110, 120, 200, 255))
         }
     setPadding(dp(18), dp(14), dp(18), dp(14))
@@ -107,7 +108,8 @@ class ControlPanel(context: Context, private val actions: Actions) : LinearLayou
     }
     for (panel in Workspace.panels) {
       val needsYou = panel.terminals.any { Workspace.alert(it) == Workspace.Alert.Waiting }
-      val tabs = panel.terminals.joinToString(" · ") { Workspace.title(it) }
+      val count = panel.terminals.size
+      val tabs = "${if (count == 1) "1 tab" else "$count tabs"}: " + panel.terminals.joinToString(" · ") { Workspace.title(it) }
       val label =
           TextView(context).apply {
             text = (if (needsYou) "● " else "") + tabs
