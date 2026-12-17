@@ -41,6 +41,7 @@ class TerminalPanel(context: Context, private val tabs: Workspace.Tabs) : Linear
   private val linkCopy = Button(context)
   private var link: String? = null
   private val picker = LinePicker(context)
+  private val palette = CommandPalette(context)
   private val action = Button(context)
   private var ctrl = false
   private val ctrlKey = Button(context)
@@ -78,7 +79,7 @@ class TerminalPanel(context: Context, private val tabs: Workspace.Tabs) : Linear
       addView(tabStrip)
     }
     header.addView(tabScroll, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-    header.addView(smallButton("+") { Workspace.newTab(tabs) }, headerParams())
+    header.addView(smallButton("+") { openPalette("new") }, headerParams())
     header.addView(smallButton("⧉") { Workspace.newPanel(tabs) }, headerParams())
     addView(header)
 
@@ -130,6 +131,9 @@ class TerminalPanel(context: Context, private val tabs: Workspace.Tabs) : Linear
     picker.onToPrompt = { text -> appendToPrompt(text) }
     picker.onClose = { terminal.requestFocus() }
     screen.addView(picker, android.widget.FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    palette.visibility = GONE
+    palette.onClose = { terminal.requestFocus() }
+    screen.addView(palette, android.widget.FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
     addView(screen, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(8) })
 
     val keys = LinearLayout(context).apply { orientation = HORIZONTAL }
@@ -140,6 +144,7 @@ class TerminalPanel(context: Context, private val tabs: Workspace.Tabs) : Linear
           setOnClickListener { onClick(); terminal.requestFocus() }
           keys.addView(this, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(dp(3), dp(6), dp(3), 0) })
         }
+    key("⌘") { openPalette() }
     key("Esc") { send(KeyEvent.KEYCODE_ESCAPE) }
     key("Tab") { send(KeyEvent.KEYCODE_TAB) }
     ctrlKey.apply {
@@ -385,6 +390,60 @@ class TerminalPanel(context: Context, private val tabs: Workspace.Tabs) : Linear
     refresh()
   }
 
+  private fun openPalette(query: String = "") {
+    hideLink()
+    picker.visibility = GONE
+    palette.show(commands(), query)
+  }
+
+  /** Sends bytes to the tab as typed keys would. */
+  private fun type(text: String) {
+    Workspace.noteInput(tabs.selected)
+    Workspace.session(tabs.selected).write(text)
+  }
+
+  private fun scrollBy(pages: Int) {
+    val emulator = terminal.currentSession?.emulator ?: return
+    val top = terminal.topRow + pages * (emulator.mRows - 1)
+    terminal.topRow = top.coerceIn(-emulator.screen.activeTranscriptRows, 0)
+    terminal.invalidate()
+  }
+
+  private fun commands(): List<CommandPalette.Command> {
+    val t = tabs.selected
+    val c = mutableListOf<CommandPalette.Command>()
+    fun add(group: String, label: String, hint: String = "", run: () -> Unit) = c.add(CommandPalette.Command(group, label, hint, run))
+    for (type in Workspace.TabType.entries) add("New", "${type.label} tab", "in this panel") { Workspace.newTab(tabs, type) }
+    for (type in Workspace.TabType.entries) add("New", "${type.label} panel", "beside this one") { Workspace.newPanel(tabs, type) }
+    add("Claude Code", "Start Claude Code", "claude") { Workspace.startClaude(t) }
+    add("Claude Code", "Exit Claude Code", "Ctrl+C ×3") { Workspace.exitClaude(t) }
+    add("Claude Code", "Switch mode", "Shift+Tab: ask · accept edits · plan") { type("\u001b[Z") }
+    add("Claude Code", "Rewind to an earlier message", "Esc Esc") {
+      type("\u001b")
+      postDelayed({ type("\u001b") }, 120)
+    }
+    add("Claude Code", "Clear the conversation", "/clear") { Workspace.sendPrompt(t, "/clear") }
+    add("Claude Code", "Compact the conversation", "/compact") { Workspace.sendPrompt(t, "/compact") }
+    add("Claude Code", "Resume an earlier conversation", "/resume") { Workspace.sendPrompt(t, "/resume") }
+    add("Terminal", "Stop what's running", "Ctrl+C") { type("\u0003") }
+    add("Terminal", "Clear the screen", "Ctrl+L") { type("\u000c") }
+    add("Terminal", "Scroll up a page") { scrollBy(-1) }
+    add("Terminal", "Scroll down a page") { scrollBy(1) }
+    add("Terminal", "Jump to the bottom") {
+      terminal.topRow = 0
+      terminal.invalidate()
+    }
+    add("Terminal", "Copy lines…") { openPicker() }
+    add("Terminal", "Paste") { paste() }
+    add("Terminal", "Bigger text", "now ${fontSp}sp") { setFont(fontSp + 1) }
+    add("Terminal", "Smaller text", "now ${fontSp}sp") { setFont(fontSp - 1) }
+    add("Tab", "Restart this tab's shell") { Workspace.restartSession(t) }
+    if (tabs.terminals.size > 1) add("Tab", "Move this tab to its own panel") { Workspace.popOut(tabs, t) }
+    add("Tab", "Close this tab", "ends its shell") { Workspace.closeTab(tabs, t) }
+    add("App", "Open the control panel", "☰ on the left controller or palm") { Workspace.openControlPanel?.invoke() }
+    return c
+  }
+
   /** If the tap is on a link, offers to open or copy it and returns true. */
   private fun linkAt(e: MotionEvent): Boolean {
     val emulator = terminal.currentSession?.emulator ?: return false
@@ -432,6 +491,7 @@ class TerminalPanel(context: Context, private val tabs: Workspace.Tabs) : Linear
   private fun openPicker() {
     val emulator = terminal.currentSession?.emulator ?: return
     hideLink()
+    palette.visibility = GONE
     picker.show(emulator.screen.transcriptTextWithFullLinesJoined, fontSp.toFloat())
   }
 

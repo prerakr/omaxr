@@ -22,12 +22,15 @@ import com.meta.spatial.toolkit.Grabbable
 import com.meta.spatial.toolkit.PanelRegistration
 import com.meta.spatial.toolkit.QuadShapeOptions
 import com.meta.spatial.toolkit.Transform
+import com.meta.spatial.toolkit.Visible
 import com.meta.spatial.toolkit.UIPanelSettings
 import com.meta.spatial.toolkit.ViewPanelRegistration
 import com.meta.spatial.toolkit.createPanelEntity
 import com.meta.spatial.vr.VRFeature
+import dev.omaxr.room.MenuButton
 import dev.omaxr.room.Placement
 import dev.omaxr.room.UntilDone
+import dev.omaxr.workspace.ControlPanel
 import dev.omaxr.workspace.DeskWidget
 import dev.omaxr.workspace.TerminalPanel
 import dev.omaxr.workspace.Workspace
@@ -38,11 +41,13 @@ import dev.omaxr.workspace.Workspace
  * panel's edge to move it, or a corner to resize it: the panel lays itself out again at the new size,
  * so a bigger terminal shows more lines and a smaller widget stays readable.
  */
-class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener {
+class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener, ControlPanel.Actions {
   private lateinit var mruk: MRUKFeature
   /** Each terminal panel's entity, by [Workspace.Tabs.id]. */
   private val terminals = LinkedHashMap<Int, Entity>()
   private var widget: Entity? = null
+  private var control: Entity? = null
+  private var controlShown = false
   private var deskView: DeskWidget? = null
   private val placement = UntilDone { place() }
   private var terminalPlaced = false
@@ -62,6 +67,8 @@ class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener {
     Workspace.init(this)
     super.onCreate(savedInstanceState)
     systemManager.registerSystem(placement)
+    systemManager.registerSystem(MenuButton { toggleControlPanel() })
+    Workspace.openControlPanel = { showControlPanel() }
     if (checkSelfPermission(USE_SCENE) != PackageManager.PERMISSION_GRANTED) {
       requestPermissions(arrayOf(USE_SCENE), REQUEST_SCENE)
     }
@@ -113,6 +120,8 @@ class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener {
     }
     val forward = Placement.forward(head)
     val right = Placement.right(forward)
+    // Nothing to type in (all closed earlier): start where new terminals come from.
+    if (!terminalPlaced && terminals.isEmpty() && !controlShown) showControlPanel(head)
     if (!terminalPlaced && terminals.isNotEmpty()) {
       Log.i(TAG, "placing ${terminals.size} terminal panel(s) in front of the head at ${head.t}")
       // A comfortable reading distance at eye level, so it clears the desk widget below and right;
@@ -165,7 +174,8 @@ class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener {
    * starts the Arch Linux install; `--es type 'uname -a\n'` types into the terminal (\n is Enter);
    * `--es prompt '...'` sends a prompt as the prompt bar does; `--ez listen true` taps the mic;
    * `--ez place true` places the panels again around where the headset is now; `--ez tab true` and
-   * `--ez panel true` open a tab or a panel next to the terminal last used.
+   * `--ez panel true` open a tab or a panel next to the terminal last used; `--ez menu true` toggles
+   * the control panel, as ☰ does.
    */
   private fun handleDebugIntent(intent: Intent?) {
     if (!BuildConfig.DEBUG || intent == null) return
@@ -175,6 +185,7 @@ class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener {
     val panelOfActive = Workspace.panels.firstOrNull { Workspace.active in it.terminals }
     if (intent.getBooleanExtra("tab", false)) panelOfActive?.let { Workspace.newTab(it) }
     if (intent.getBooleanExtra("panel", false)) Workspace.newPanel(panelOfActive)
+    if (intent.getBooleanExtra("menu", false)) toggleControlPanel()
     if (intent.getBooleanExtra("listen", false)) Workspace.listenRequest?.invoke()
     if (intent.getBooleanExtra("place", false)) {
       terminalPlaced = false
@@ -189,6 +200,16 @@ class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener {
 
   override fun registerPanels(): List<PanelRegistration> =
       listOf(
+          ViewPanelRegistration(
+              R.id.control_panel,
+              { _, context -> ControlPanel(context, this) },
+              {
+                UIPanelSettings(
+                    shape = QuadShapeOptions(width = CONTROL_WIDTH_M, height = CONTROL_HEIGHT_M),
+                    display = DpPerMeterDisplayOptions(dpPerMeter = 1000f),
+                )
+              },
+          ),
           ViewPanelRegistration(
               R.id.desk_widget,
               { _, context -> DeskWidget(context).also { deskView = it } },
@@ -215,6 +236,13 @@ class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener {
     Workspace.ensurePanel()
     Workspace.panels.forEach { spawnTerminal(it, Pose(Vector3(0f, 1.25f, 1.1f), Quaternion(-8f, 0f, 0f))) }
     Workspace.panelListeners += this
+    control =
+        Entity.createPanelEntity(
+            R.id.control_panel,
+            Transform(HIDDEN),
+            Grabbable(),
+            Visible(false),
+        )
     widget =
         Entity.createPanelEntity(
             R.id.desk_widget,
@@ -226,6 +254,7 @@ class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener {
 
   override fun onDestroy() {
     Workspace.panelListeners -= this
+    Workspace.openControlPanel = null
     super.onDestroy()
   }
 
@@ -271,6 +300,61 @@ class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener {
 
   override fun removed(panel: Workspace.Tabs) {
     terminals.remove(panel.id)?.destroy()
+    // Closed the last one: show where to get a new one.
+    if (terminals.isEmpty()) showControlPanel()
+  }
+
+  private fun toggleControlPanel() = if (controlShown) closeControlPanel() else showControlPanel()
+
+  /** In front of the user, a little below eye level and nearer than the terminals, tilted to face them. */
+  private fun showControlPanel(at: Pose? = Placement.head(systemManager)) {
+    val c = control ?: return
+    val head = at ?: return
+    val forward = Placement.forward(head)
+    c.setComponent(Transform(Placement.facing(head, head.t + forward * 0.65f + Vector3(0f, -0.12f, 0f), tilt = true)))
+    c.setComponent(Visible(true))
+    controlShown = true
+  }
+
+  // ControlPanel.Actions
+  override fun closeControlPanel() {
+    val c = control ?: return
+    c.setComponent(Visible(false))
+    // Out of the way too, so a hidden panel can't catch a pointer.
+    c.setComponent(Transform(HIDDEN))
+    controlShown = false
+  }
+
+  override fun newTerminal(type: Workspace.TabType) {
+    closeControlPanel()
+    Workspace.newPanel(null, type)
+  }
+
+  override fun bringHere(panel: Workspace.Tabs) {
+    val head = Placement.head(systemManager) ?: return
+    closeControlPanel()
+    terminals[panel.id]?.setComponent(Transform(Placement.facing(head, head.t + Placement.forward(head) * 1.0f)))
+  }
+
+  override fun bringWidgetHere() {
+    val head = Placement.head(systemManager) ?: return
+    closeControlPanel()
+    val forward = Placement.forward(head)
+    val position = head.t + forward * 0.55f + Placement.right(forward) * 0.2f + Vector3(0f, -0.25f, 0f)
+    widget?.setComponent(Transform(Placement.facing(head, position, tilt = true)))
+  }
+
+  override fun widgetToDesk() {
+    closeControlPanel()
+    widgetPlaced = false
+    placement.reset()
+  }
+
+  override fun arrange() {
+    closeControlPanel()
+    terminalPlaced = false
+    widgetPlaced = false
+    placement.reset()
   }
 
   /** To the user's right of a panel at [pose], as seen from [head], turned to face them. */
@@ -293,6 +377,9 @@ class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener {
     const val TERMINAL_HEIGHT_M = 0.85f
     const val TERMINAL_DP_PER_METER = 750f
     const val PANEL_GAP_M = 0.08f
+    const val CONTROL_WIDTH_M = 0.5f
+    const val CONTROL_HEIGHT_M = 0.46f
+    private val HIDDEN = Pose(Vector3(0f, -50f, 0f))
     const val WIDGET_WIDTH_M = 0.32f
     const val WIDGET_HEIGHT_M = 0.26f
     const val WIDGET_DP_PER_METER = 1000f

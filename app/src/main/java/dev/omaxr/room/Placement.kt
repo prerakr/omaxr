@@ -11,6 +11,8 @@ import com.meta.spatial.mruk.MRUKFeature
 import com.meta.spatial.mruk.MRUKLabel
 import com.meta.spatial.mruk.MRUKPlane
 import com.meta.spatial.mruk.hasLabel
+import com.meta.spatial.runtime.ButtonBits
+import com.meta.spatial.toolkit.Controller
 import com.meta.spatial.toolkit.PlayerBodyAttachmentSystem
 import com.meta.spatial.toolkit.Transform
 
@@ -79,5 +81,18 @@ class UntilDone(private val step: () -> Boolean) : SystemBase() {
 
   override fun execute() {
     if (!done) done = step()
+  }
+}
+
+/**
+ * Calls [onPress] when ☰ on the left controller is pressed. With hand tracking, Horizon OS shows the
+ * same menu button on the left palm (look at your palm, pinch), and reports it the same way.
+ */
+class MenuButton(private val onPress: () -> Unit) : SystemBase() {
+  override fun execute() {
+    val body = systemManager.tryFindSystem<PlayerBodyAttachmentSystem>()?.tryGetLocalPlayerAvatarBody() ?: return
+    val controller = body.leftHand.tryGetComponent<Controller>() ?: return
+    val menu = ButtonBits.ButtonMenu
+    if (controller.buttonState and controller.changedButtons and menu != 0) onPress()
   }
 }

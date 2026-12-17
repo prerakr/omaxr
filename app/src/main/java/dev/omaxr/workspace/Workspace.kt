@@ -46,6 +46,15 @@ object Workspace : TerminalSessionClient {
     var selected = 0
   }
 
+  /** What a new tab starts with: a plain shell, or one that starts a program in it. */
+  enum class TabType(val label: String, val startup: String?) {
+    Shell("Shell", null),
+    Claude("Claude Code", "claude"),
+  }
+
+  private val startups = HashMap<Int, String>()
+  private var startedPanels = false
+
   /** Every terminal panel, oldest first. Change it only through the functions below. */
   val panels = mutableListOf<Tabs>()
   private val sessions = HashMap<Int, TerminalSession>()
@@ -170,6 +179,9 @@ object Workspace : TerminalSessionClient {
     main.post { stateListeners.forEach { it() } }
   }
 
+  /** Set by the activity: shows the control panel in front of the user. */
+  var openControlPanel: (() -> Unit)? = null
+
   /** Set by the panel while it is showing; debug builds use it to start voice input over adb. */
   var listenRequest: (() -> Unit)? = null
 
@@ -216,31 +228,42 @@ object Workspace : TerminalSessionClient {
     return if (label.isEmpty()) "Terminal $terminal" else if (label.length > 22) label.take(21) + "…" else label
   }
 
-  /** At least one panel, for the activity to show at start. */
+  /**
+   * One panel the first time the app starts in this process. After that an empty room stays empty
+   * (you closed them all): the control panel opens new ones.
+   */
   fun ensurePanel() {
+    if (startedPanels) return
+    startedPanels = true
     if (panels.isEmpty()) newPanel(null)
   }
 
-  /** A new panel with one fresh tab, placed beside [from] by whoever listens. */
-  fun newPanel(from: Tabs?): Tabs {
+  /** A new panel with one fresh tab of [type], placed beside [from] (or in front of you) by whoever listens. */
+  fun newPanel(from: Tabs?, type: TabType = TabType.Shell): Tabs {
+    startedPanels = true
     val panel = Tabs(nextPanel++)
     panels += panel
-    newTab(panel)
+    newTab(panel, type)
     panelListeners.forEach { it.added(panel, from) }
     return panel
   }
 
   fun closePanel(panel: Tabs) {
-    panel.terminals.forEach { sessions.remove(it)?.finishIfRunning() }
+    panel.terminals.forEach {
+      sessions.remove(it)?.finishIfRunning()
+      alerts.remove(it)
+      alertMessages.remove(it)
+    }
     panel.terminals.clear()
     panels.remove(panel)
     panelListeners.forEach { it.removed(panel) }
     changed()
   }
 
-  /** Opens a new tab in [panel] and shows it. Its shell starts when the panel shows it. */
-  fun newTab(panel: Tabs): Int {
+  /** Opens a new tab of [type] in [panel] and shows it. Its shell starts when the panel shows it. */
+  fun newTab(panel: Tabs, type: TabType = TabType.Shell): Int {
     val terminal = nextTerminal++
+    type.startup?.let { startups[terminal] = it }
     panel.terminals += terminal
     panel.selected = terminal
     active = terminal
@@ -257,10 +280,7 @@ object Workspace : TerminalSessionClient {
     changed()
   }
 
-  /**
-   * Closes a tab and ends its shell. A panel left with no tabs closes too, unless it is the last
-   * one: that gets a fresh tab, so there is always a terminal to type in.
-   */
+  /** Closes a tab and ends its shell. A panel left with no tabs closes too. */
   fun closeTab(panel: Tabs, terminal: Int) {
     val index = panel.terminals.indexOf(terminal)
     if (index < 0) return
@@ -275,8 +295,7 @@ object Workspace : TerminalSessionClient {
         if (alert(panel.selected) != Alert.Waiting) setAlert(panel.selected, Alert.None)
         changed()
       }
-      panels.size > 1 -> closePanel(panel)
-      else -> newTab(panel)
+      else -> closePanel(panel)
     }
   }
 
@@ -320,6 +339,8 @@ object Workspace : TerminalSessionClient {
               this)
         }
     sessions[terminal] = s
+    // Typed now, read by the shell once it is up.
+    startups.remove(terminal)?.let { if (phase == Phase.Ready) s.write("$it\r") }
     return s
   }
 
