@@ -107,6 +107,15 @@ object Workspace : TerminalSessionClient {
     sessionOrStart().write("claude\r")
   }
 
+  /**
+   * Quits Claude Code with Ctrl+C presses: the first clears a half-typed prompt or stops a task, the
+   * next two arm and confirm the exit. Any press that reaches the shell only cancels its empty line.
+   */
+  fun exitClaude() {
+    val s = sessionOrStart()
+    for (i in 0 until 3) main.postDelayed({ s.write("\u0003") }, i * 250L)
+  }
+
   /** The session, started on first use. Call on the main thread. */
   fun sessionOrStart(): TerminalSession = session ?: startSession()
 

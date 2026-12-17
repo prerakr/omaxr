@@ -8,7 +8,10 @@ import com.meta.spatial.core.Entity
 import com.meta.spatial.core.Pose
 import com.meta.spatial.core.Quaternion
 import com.meta.spatial.core.SpatialFeature
+import com.meta.spatial.core.Vector2
 import com.meta.spatial.core.Vector3
+import com.meta.spatial.isdk.IsdkPanelResize
+import com.meta.spatial.isdk.ResizeMode
 import com.meta.spatial.mruk.MRUKFeature
 import com.meta.spatial.mruk.MRUKLoadDeviceResult
 import com.meta.spatial.runtime.ReferenceSpace
@@ -31,7 +34,8 @@ import dev.omaxr.workspace.Workspace
 /**
  * The AR workspace: passthrough on, no skybox, the terminal floating in front of the user and a
  * widget standing on their real desk, found in the room scan (Space Setup) through MRUK. Grab a
- * panel's edge to move it.
+ * panel's edge to move it, or a corner to resize it: the panel lays itself out again at the new size,
+ * so a bigger terminal shows more lines and a smaller widget stays readable.
  */
 class WorkspaceActivity : AppSystemActivity() {
   private lateinit var mruk: MRUKFeature
@@ -178,7 +182,8 @@ class WorkspaceActivity : AppSystemActivity() {
               {
                 UIPanelSettings(
                     shape = QuadShapeOptions(width = TERMINAL_WIDTH_M, height = TERMINAL_HEIGHT_M),
-                    display = DpPerMeterDisplayOptions(),
+                    // Denser than the default 500 dp/m: more terminal lines in the same space.
+                    display = DpPerMeterDisplayOptions(dpPerMeter = TERMINAL_DP_PER_METER),
                 )
               },
           ),
@@ -210,14 +215,20 @@ class WorkspaceActivity : AppSystemActivity() {
             R.id.terminal_panel,
             Transform(Pose(Vector3(0f, 1.25f, 1.1f), Quaternion(-8f, 0f, 0f))),
             Grabbable(),
+            resizable(min = Vector2(0.5f, 0.35f), max = Vector2(2.6f, 1.7f)),
         )
     widget =
         Entity.createPanelEntity(
             R.id.desk_widget,
             Transform(Pose(Vector3(0.4f, 0.9f, 0.6f))),
             Grabbable(),
+            resizable(min = Vector2(0.12f, 0.08f), max = Vector2(0.9f, 0.7f)),
         )
   }
+
+  /** Corner handles that resize a panel; Relayout lays its views out again rather than stretching them. */
+  private fun resizable(min: Vector2, max: Vector2) =
+      IsdkPanelResize(resizeMode = ResizeMode.Relayout, minDimensions = min, maxDimensions = max)
 
   companion object {
     private const val TAG = "omaxr"
@@ -225,6 +236,7 @@ class WorkspaceActivity : AppSystemActivity() {
     private const val REQUEST_SCENE = 2
     const val TERMINAL_WIDTH_M = 1.2f
     const val TERMINAL_HEIGHT_M = 0.85f
+    const val TERMINAL_DP_PER_METER = 750f
     const val WIDGET_WIDTH_M = 0.32f
     const val WIDGET_HEIGHT_M = 0.26f
     const val WIDGET_DP_PER_METER = 1000f

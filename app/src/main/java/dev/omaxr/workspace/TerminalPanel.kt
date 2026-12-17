@@ -23,7 +23,7 @@ import com.termux.view.TerminalViewClient
 
 /**
  * The terminal panel: a status line with actions, the terminal, a row of keys the Quest's on-screen
- * keyboard lacks or hides (Esc, Tab, Ctrl, arrows, Enter), and a prompt bar: speak or type a prompt and send it to
+ * keyboard lacks or hides (Esc, Tab, Ctrl, arrows, Enter, text size), and a prompt bar: speak or type a prompt and send it to
  * Claude Code running in the terminal. Plain Android Views, so the Spatial SDK can render it as a
  * panel in the room.
  */
@@ -34,6 +34,9 @@ class TerminalPanel(context: Context) : LinearLayout(context), TerminalViewClien
   private var ctrl = false
   private val ctrlKey = Button(context)
   private val claude = Button(context)
+  private val exit = Button(context)
+  private val prefs = context.getSharedPreferences("terminal", Context.MODE_PRIVATE)
+  private var fontSp = prefs.getInt(FONT_KEY, DEFAULT_FONT_SP)
   private val mic = Button(context)
   private val prompt = EditText(context)
   private val sendButton = Button(context)
@@ -66,7 +69,7 @@ class TerminalPanel(context: Context) : LinearLayout(context), TerminalViewClien
     addView(header)
 
     terminal.setTerminalViewClient(this)
-    terminal.setTextSize(sp(20))
+    terminal.setTextSize(sp(fontSp))
     terminal.setTypeface(Typeface.MONOSPACE)
     terminal.isFocusable = true
     terminal.isFocusableInTouchMode = true
@@ -95,6 +98,8 @@ class TerminalPanel(context: Context) : LinearLayout(context), TerminalViewClien
     key("↑") { send(KeyEvent.KEYCODE_DPAD_UP) }
     key("→") { send(KeyEvent.KEYCODE_DPAD_RIGHT) }
     key("Enter") { send(KeyEvent.KEYCODE_ENTER) }
+    key("A−") { setFont(fontSp - 1) }
+    key("A+") { setFont(fontSp + 1) }
     key("⌨") { showKeyboard() }
     addView(keys)
 
@@ -110,6 +115,10 @@ class TerminalPanel(context: Context) : LinearLayout(context), TerminalViewClien
     styleButton(claude)
     claude.setOnClickListener { Workspace.startClaude(); terminal.requestFocus() }
     bar.addView(claude, barParams())
+    exit.text = "Exit"
+    styleButton(exit)
+    exit.setOnClickListener { Workspace.exitClaude(); terminal.requestFocus() }
+    bar.addView(exit, barParams())
     mic.text = MIC
     styleButton(mic)
     mic.textSize = 20f
@@ -167,7 +176,9 @@ class TerminalPanel(context: Context) : LinearLayout(context), TerminalViewClien
       Workspace.phase == Workspace.Phase.Failed -> action.show("Retry install")
       else -> action.visibility = GONE
     }
-    claude.visibility = if (Workspace.phase == Workspace.Phase.Ready) VISIBLE else GONE
+    val ready = if (Workspace.phase == Workspace.Phase.Ready) VISIBLE else GONE
+    claude.visibility = ready
+    exit.visibility = ready
   }
 
   private fun onMic() {
@@ -220,6 +231,13 @@ class TerminalPanel(context: Context) : LinearLayout(context), TerminalViewClien
     refresh()
   }
 
+  /** Smaller text fits more lines and columns; the size is kept for next time. */
+  private fun setFont(size: Int) {
+    fontSp = size.coerceIn(MIN_FONT_SP, MAX_FONT_SP)
+    prefs.edit().putInt(FONT_KEY, fontSp).apply()
+    terminal.setTextSize(sp(fontSp))
+  }
+
   private fun refreshCtrl() {
     ctrlKey.setTextColor(if (ctrl) ACCENT else KEY_TEXT)
   }
@@ -262,6 +280,10 @@ class TerminalPanel(context: Context) : LinearLayout(context), TerminalViewClien
     private val ACCENT = Color.rgb(120, 200, 255)
     private val KEY_TEXT = Color.rgb(220, 226, 240)
     private val KEY_BACKGROUND = Color.rgb(44, 46, 58)
+    private const val FONT_KEY = "font_sp"
+    private const val DEFAULT_FONT_SP = 15
+    private const val MIN_FONT_SP = 8
+    private const val MAX_FONT_SP = 32
     private const val MIC = "🎙"
     private const val IDLE_HINT = "Ask Claude… type, or tap 🎙 and speak"
   }
