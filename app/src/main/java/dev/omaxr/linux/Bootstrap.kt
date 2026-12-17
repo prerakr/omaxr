@@ -194,7 +194,7 @@ class Bootstrap(private val proot: Proot, private val cacheDir: File) {
             "pacman-key --init && pacman-key --populate archlinuxarm && " +
             "{ pacman -Rdd --noconfirm linux-aarch64 \$(pacman -Qq | grep ^linux-firmware) >/dev/null 2>&1; true; } && " +
             "touch /root/.omaxr-ready && " +
-            "echo 'Ready. Try: pacman -Syu nodejs npm git'; " +
+            "echo 'Ready. To add Claude Code: curl -fsSL https://claude.ai/install.sh | bash'; " +
             "fi; exec /bin/bash -l"
   }
 }
