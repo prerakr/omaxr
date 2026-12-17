@@ -1,12 +1,12 @@
 package dev.omaxr
 
+import android.content.Intent
 import android.os.Bundle
 import com.meta.spatial.core.Entity
 import com.meta.spatial.core.Pose
 import com.meta.spatial.core.Quaternion
 import com.meta.spatial.core.SpatialFeature
 import com.meta.spatial.core.Vector3
-import com.meta.spatial.isdk.IsdkFeature
 import com.meta.spatial.runtime.ReferenceSpace
 import com.meta.spatial.toolkit.AppSystemActivity
 import com.meta.spatial.toolkit.DpPerMeterDisplayOptions
@@ -28,11 +28,31 @@ import dev.omaxr.workspace.Workspace
 class WorkspaceActivity : AppSystemActivity() {
 
   override fun registerFeatures(): List<SpatialFeature> =
-      listOf(VRFeature(this), IsdkFeature(this, spatial, systemManager))
+      listOf(VRFeature(this))
 
   override fun onCreate(savedInstanceState: Bundle?) {
     Workspace.init(this)
     super.onCreate(savedInstanceState)
+    handleDebugIntent(intent)
+  }
+
+  override fun onNewIntent(intent: Intent) {
+    super.onNewIntent(intent)
+    handleDebugIntent(intent)
+  }
+
+  /**
+   * Debug builds only: lets a developer drive the workspace over adb, since `adb shell input` can't
+   * reach panels in an immersive scene. `am start -n dev.omaxr/.WorkspaceActivity --ez install true`
+   * starts the Arch Linux install; `--es type 'uname -a\n'` types into the terminal (\n is Enter).
+   */
+  private fun handleDebugIntent(intent: Intent?) {
+    if (!BuildConfig.DEBUG || intent == null) return
+    if (intent.getBooleanExtra("install", false)) Workspace.installLinux()
+    if (intent.getBooleanExtra("restart", false)) Workspace.restartSession()
+    intent.getStringExtra("type")?.let { text ->
+      Workspace.sessionOrStart().write(text.replace("\\n", "\r"))
+    }
   }
 
   override fun registerPanels(): List<PanelRegistration> =

@@ -56,7 +56,6 @@ dependencies {
   implementation(libs.meta.spatial.sdk.base)
   implementation(libs.meta.spatial.sdk.toolkit)
   implementation(libs.meta.spatial.sdk.vr)
-  implementation(libs.meta.spatial.sdk.isdk)
 }
 
 spatial { allowUsageDataCollection.set(false) }

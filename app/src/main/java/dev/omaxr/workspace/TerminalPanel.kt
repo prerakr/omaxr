@@ -32,7 +32,7 @@ class TerminalPanel(context: Context) : LinearLayout(context), TerminalViewClien
 
   init {
     orientation = VERTICAL
-    setBackgroundColor(Color.argb(235, 18, 18, 24))
+    setBackgroundColor(BACKGROUND)
     setPadding(dp(12), dp(10), dp(12), dp(10))
 
     val header = LinearLayout(context).apply {
@@ -42,7 +42,7 @@ class TerminalPanel(context: Context) : LinearLayout(context), TerminalViewClien
     status.setTextColor(Color.rgb(200, 210, 230))
     status.textSize = 16f
     header.addView(status, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
-    action.isAllCaps = false
+    styleButton(action, accent = true)
     action.setOnClickListener { onAction() }
     header.addView(action)
     addView(header)
@@ -53,29 +53,30 @@ class TerminalPanel(context: Context) : LinearLayout(context), TerminalViewClien
     terminal.isFocusable = true
     terminal.isFocusableInTouchMode = true
     terminal.keepScreenOn = true
+    terminal.setBackgroundColor(BACKGROUND)
     addView(terminal, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(8) })
 
     val keys = LinearLayout(context).apply { orientation = HORIZONTAL }
     fun key(label: String, onClick: () -> Unit) =
         Button(context).apply {
           text = label
-          isAllCaps = false
+          styleButton(this)
           setOnClickListener { onClick(); terminal.requestFocus() }
-          keys.addView(this, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+          keys.addView(this, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(dp(3), dp(6), dp(3), 0) })
         }
     key("Esc") { send(KeyEvent.KEYCODE_ESCAPE) }
     key("Tab") { send(KeyEvent.KEYCODE_TAB) }
     ctrlKey.apply {
       text = "Ctrl"
-      isAllCaps = false
+      styleButton(this)
       setOnClickListener { ctrl = !ctrl; refreshCtrl(); terminal.requestFocus() }
-      keys.addView(this, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+      keys.addView(this, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f).apply { setMargins(dp(3), dp(6), dp(3), 0) })
     }
     key("←") { send(KeyEvent.KEYCODE_DPAD_LEFT) }
     key("↓") { send(KeyEvent.KEYCODE_DPAD_DOWN) }
     key("↑") { send(KeyEvent.KEYCODE_DPAD_UP) }
     key("→") { send(KeyEvent.KEYCODE_DPAD_RIGHT) }
-    key("Keyboard") { showKeyboard() }
+    key("⌨") { showKeyboard() }
     addView(keys)
   }
 
@@ -124,7 +125,7 @@ class TerminalPanel(context: Context) : LinearLayout(context), TerminalViewClien
   }
 
   private fun refreshCtrl() {
-    ctrlKey.setTextColor(if (ctrl) Color.rgb(120, 200, 255) else Color.BLACK)
+    ctrlKey.setTextColor(if (ctrl) ACCENT else KEY_TEXT)
   }
 
   private fun send(keyCode: Int) {
@@ -137,9 +138,29 @@ class TerminalPanel(context: Context) : LinearLayout(context), TerminalViewClien
     context.getSystemService(InputMethodManager::class.java).showSoftInput(terminal, InputMethodManager.SHOW_IMPLICIT)
   }
 
+  private fun styleButton(b: Button, accent: Boolean = false) {
+    b.isAllCaps = false
+    b.textSize = 16f
+    b.setTextColor(if (accent) Color.rgb(10, 20, 30) else KEY_TEXT)
+    b.background =
+        android.graphics.drawable.GradientDrawable().apply {
+          cornerRadius = dp(8).toFloat()
+          setColor(if (accent) ACCENT else Color.rgb(44, 46, 58))
+        }
+    b.stateListAnimator = null
+    b.setPadding(dp(14), dp(6), dp(14), dp(6))
+    (b.layoutParams as? MarginLayoutParams)?.setMargins(dp(3), dp(3), dp(3), dp(3))
+  }
+
   private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
   private fun sp(v: Int) = (v * resources.displayMetrics.scaledDensity).toInt()
+
+  companion object {
+    private val BACKGROUND = Color.rgb(18, 18, 24)
+    private val ACCENT = Color.rgb(120, 200, 255)
+    private val KEY_TEXT = Color.rgb(220, 226, 240)
+  }
 
   // TerminalViewClient
   override fun onScale(scale: Float): Float = 1f
