@@ -25,6 +25,9 @@
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
   <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
   <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <!-- Desk widget: find the user's desk in their room scan (Space Setup) through MRUK -->
+  <uses-permission android:name="com.oculus.permission.USE_ANCHOR_API" />
+  <uses-permission android:name="com.oculus.permission.USE_SCENE" />
   <!-- Voice prompts: speech to text with the standard Android recognizer (Horizon OS v210+) -->
   <uses-permission android:name="android.permission.RECORD_AUDIO" />
   <queries>

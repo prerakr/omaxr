@@ -1,12 +1,16 @@
 package dev.omaxr
 
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.util.Log
 import android.os.Bundle
 import com.meta.spatial.core.Entity
 import com.meta.spatial.core.Pose
 import com.meta.spatial.core.Quaternion
 import com.meta.spatial.core.SpatialFeature
 import com.meta.spatial.core.Vector3
+import com.meta.spatial.mruk.MRUKFeature
+import com.meta.spatial.mruk.MRUKLoadDeviceResult
 import com.meta.spatial.runtime.ReferenceSpace
 import com.meta.spatial.toolkit.AppSystemActivity
 import com.meta.spatial.toolkit.DpPerMeterDisplayOptions
@@ -18,22 +22,124 @@ import com.meta.spatial.toolkit.UIPanelSettings
 import com.meta.spatial.toolkit.ViewPanelRegistration
 import com.meta.spatial.toolkit.createPanelEntity
 import com.meta.spatial.vr.VRFeature
+import dev.omaxr.room.Placement
+import dev.omaxr.room.UntilDone
+import dev.omaxr.workspace.DeskWidget
 import dev.omaxr.workspace.TerminalPanel
 import dev.omaxr.workspace.Workspace
 
 /**
- * The AR workspace: passthrough on, no skybox, and the terminal floating in the user's room.
- * Grab a panel's edge to move it.
+ * The AR workspace: passthrough on, no skybox, the terminal floating in front of the user and a
+ * widget standing on their real desk, found in the room scan (Space Setup) through MRUK. Grab a
+ * panel's edge to move it.
  */
 class WorkspaceActivity : AppSystemActivity() {
+  private lateinit var mruk: MRUKFeature
+  private var terminal: Entity? = null
+  private var widget: Entity? = null
+  private var deskView: DeskWidget? = null
+  private val placement = UntilDone { place() }
+  private var terminalPlaced = false
+  private var widgetPlaced = false
+  private var waitingFrames = 0
 
-  override fun registerFeatures(): List<SpatialFeature> =
-      listOf(VRFeature(this))
+  /** Null while the room scan is loading or waiting for permission. */
+  @Volatile private var scan: MRUKLoadDeviceResult? = null
+  @Volatile private var scanDenied = false
+
+  override fun registerFeatures(): List<SpatialFeature> {
+    mruk = MRUKFeature(this, systemManager)
+    return listOf(VRFeature(this), mruk)
+  }
 
   override fun onCreate(savedInstanceState: Bundle?) {
     Workspace.init(this)
     super.onCreate(savedInstanceState)
+    systemManager.registerSystem(placement)
+    if (checkSelfPermission(USE_SCENE) != PackageManager.PERMISSION_GRANTED) {
+      requestPermissions(arrayOf(USE_SCENE), REQUEST_SCENE)
+    }
     handleDebugIntent(intent)
+  }
+
+  override fun onResume() {
+    super.onResume()
+    // A load attempted while the headset slept or lost tracking fails; try again on the way back.
+    if (sceneReady && scan != MRUKLoadDeviceResult.SUCCESS && hasScenePermission()) loadRoom()
+  }
+
+  private var sceneReady = false
+
+  private fun hasScenePermission() = checkSelfPermission(USE_SCENE) == PackageManager.PERMISSION_GRANTED
+
+  override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
+    super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+    if (requestCode != REQUEST_SCENE) return
+    if (grantResults.firstOrNull() == PackageManager.PERMISSION_GRANTED) loadRoom() else scanDenied = true
+  }
+
+  private var loading = false
+
+  private fun loadRoom() {
+    if (loading) return
+    loading = true
+    mruk.loadSceneFromDevice().whenComplete { result, error ->
+      Log.i(TAG, "room scan: $result ${error ?: ""}")
+      runOnUiThread {
+        loading = false
+        val previous = scan
+        scan = result ?: MRUKLoadDeviceResult.ERROR_UNKNOWN
+        // A scan that arrives after the widget was put in the air moves it onto the desk.
+        if (widgetPlaced && previous != MRUKLoadDeviceResult.SUCCESS && scan == MRUKLoadDeviceResult.SUCCESS) {
+          widgetPlaced = false
+          placement.reset()
+        }
+      }
+    }
+  }
+
+  /** One frame of placement; true once both panels are where they belong. */
+  private fun place(): Boolean {
+    val head = Placement.head(systemManager)
+    if (head == null) {
+      if (++waitingFrames % 300 == 0) Log.i(TAG, "placement: still waiting for a head pose")
+      return false
+    }
+    val forward = Placement.forward(head)
+    val right = Placement.right(forward)
+    terminal?.takeIf { !terminalPlaced }?.let {
+      Log.i(TAG, "placing the terminal in front of the head at ${head.t}")
+      // A comfortable reading distance, a little below eye level.
+      it.setComponent(Transform(Placement.facing(head, head.t + forward * 1.0f + Vector3(0f, -0.12f, 0f))))
+      terminalPlaced = true
+    }
+    if (widgetPlaced) return true
+    val w = widget ?: return false
+    val result = scan
+    if (result == null && !scanDenied) return false
+    // Front right of where the user sits, out of the way of a laptop or keyboard in the middle.
+    val target = head.t + forward * 0.45f + right * 0.35f
+    val table = if (result == MRUKLoadDeviceResult.SUCCESS) Placement.nearestTable(mruk, head) else null
+    val note: String?
+    val position =
+        if (table != null) {
+          note = null
+          Placement.onTable(table, target, WIDGET_HEIGHT_M)
+        } else {
+          note =
+              when {
+                scanDenied -> "Allow spatial data to put this on your desk"
+                result == MRUKLoadDeviceResult.SUCCESS -> "No desk in your room scan: mark it in Space Setup"
+                result == MRUKLoadDeviceResult.ERROR_NO_ROOMS_FOUND -> "No room scan yet: run Space Setup"
+                else -> "Couldn't load the room scan ($result)"
+              }
+          head.t + forward * 0.6f + right * 0.3f + Vector3(0f, -0.35f, 0f)
+        }
+    w.setComponent(Transform(Placement.facing(head, position)))
+    deskView?.setNote(note)
+    widgetPlaced = true
+    Log.i(TAG, "desk widget placed ${if (table != null) "on the table" else "in the air: $note"} at $position")
+    return true
   }
 
   override fun onNewIntent(intent: Intent) {
@@ -44,7 +150,9 @@ class WorkspaceActivity : AppSystemActivity() {
   /**
    * Debug builds only: lets a developer drive the workspace over adb, since `adb shell input` can't
    * reach panels in an immersive scene. `am start -n dev.omaxr/.WorkspaceActivity --ez install true`
-   * starts the Arch Linux install; `--es type 'uname -a\n'` types into the terminal (\n is Enter).
+   * starts the Arch Linux install; `--es type 'uname -a\n'` types into the terminal (\n is Enter);
+   * `--es prompt '...'` sends a prompt as the prompt bar does; `--ez listen true` taps the mic;
+   * `--ez place true` places the panels again around where the headset is now.
    */
   private fun handleDebugIntent(intent: Intent?) {
     if (!BuildConfig.DEBUG || intent == null) return
@@ -52,6 +160,11 @@ class WorkspaceActivity : AppSystemActivity() {
     if (intent.getBooleanExtra("restart", false)) Workspace.restartSession()
     intent.getStringExtra("prompt")?.let { Workspace.sendPrompt(it) }
     if (intent.getBooleanExtra("listen", false)) Workspace.listenRequest?.invoke()
+    if (intent.getBooleanExtra("place", false)) {
+      terminalPlaced = false
+      widgetPlaced = false
+      placement.reset()
+    }
     intent.getStringExtra("type")?.let { text ->
       Workspace.sessionOrStart().write(text.replace("\\n", "\r"))
     }
@@ -69,6 +182,16 @@ class WorkspaceActivity : AppSystemActivity() {
                 )
               },
           ),
+          ViewPanelRegistration(
+              R.id.desk_widget,
+              { _, context -> DeskWidget(context).also { deskView = it } },
+              {
+                UIPanelSettings(
+                    shape = QuadShapeOptions(width = WIDGET_WIDTH_M, height = WIDGET_HEIGHT_M),
+                    display = DpPerMeterDisplayOptions(),
+                )
+              },
+          ),
       )
 
   override fun onSceneReady() {
@@ -76,17 +199,31 @@ class WorkspaceActivity : AppSystemActivity() {
     scene.setReferenceSpace(ReferenceSpace.LOCAL_FLOOR)
     // AR first: the room is the background.
     scene.enablePassthrough(true)
+    sceneReady = true
+    if (hasScenePermission()) loadRoom()
 
-    // About an arm and a half away, a little below eye level, tilted back slightly for reading.
-    Entity.createPanelEntity(
-        R.id.terminal_panel,
-        Transform(Pose(Vector3(0f, 1.25f, 1.1f), Quaternion(-8f, 0f, 0f))),
-        Grabbable(),
-    )
+    // Where they start until the headset reports a pose; then [place] moves them around the user.
+    terminal =
+        Entity.createPanelEntity(
+            R.id.terminal_panel,
+            Transform(Pose(Vector3(0f, 1.25f, 1.1f), Quaternion(-8f, 0f, 0f))),
+            Grabbable(),
+        )
+    widget =
+        Entity.createPanelEntity(
+            R.id.desk_widget,
+            Transform(Pose(Vector3(0.4f, 0.9f, 0.6f))),
+            Grabbable(),
+        )
   }
 
   companion object {
+    private const val TAG = "omaxr"
+    private const val USE_SCENE = "com.oculus.permission.USE_SCENE"
+    private const val REQUEST_SCENE = 2
     const val TERMINAL_WIDTH_M = 1.2f
     const val TERMINAL_HEIGHT_M = 0.85f
+    const val WIDGET_WIDTH_M = 0.32f
+    const val WIDGET_HEIGHT_M = 0.26f
   }
 }
