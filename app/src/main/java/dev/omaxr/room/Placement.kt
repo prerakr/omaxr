@@ -3,6 +3,7 @@ package dev.omaxr.room
 import com.meta.spatial.core.Entity
 import com.meta.spatial.core.Pose
 import com.meta.spatial.core.Quaternion
+import com.meta.spatial.core.Query
 import com.meta.spatial.core.SystemBase
 import com.meta.spatial.core.SystemManager
 import com.meta.spatial.core.Vector3
@@ -85,14 +86,16 @@ class UntilDone(private val step: () -> Boolean) : SystemBase() {
 }
 
 /**
- * Calls [onPress] when ☰ on the left controller is pressed. With hand tracking, Horizon OS shows the
- * same menu button on the left palm (look at your palm, pinch), and reports it the same way.
+ * Calls [onPress] when ☰ is pressed: on the left controller, or the menu Horizon OS shows on the left
+ * palm with hand tracking (look at your palm, pinch). Checks every controller entity: with hand
+ * tracking the menu arrives on a controller-type entity, not on the avatar's left hand (a hand).
  */
 class MenuButton(private val onPress: () -> Unit) : SystemBase() {
   override fun execute() {
-    val body = systemManager.tryFindSystem<PlayerBodyAttachmentSystem>()?.tryGetLocalPlayerAvatarBody() ?: return
-    val controller = body.leftHand.tryGetComponent<Controller>() ?: return
     val menu = ButtonBits.ButtonMenu
-    if (controller.buttonState and controller.changedButtons and menu != 0) onPress()
+    for (entity in Query.where { has(Controller.id) }.eval()) {
+      val controller = entity.tryGetComponent<Controller>() ?: continue
+      if (controller.buttonState and controller.changedButtons and menu != 0) onPress()
+    }
   }
 }
