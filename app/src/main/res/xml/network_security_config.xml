@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Arch Linux ARM serves its root filesystem image over plain HTTP only (os.archlinuxarm.org redirects to
+     HTTP mirrors). Cleartext stays blocked for everything else. The image is checked against its published
+     MD5; checking its GPG signature is a TODO before anyone else uses this. -->
+<network-security-config>
+  <domain-config cleartextTrafficPermitted="true">
+    <domain includeSubdomains="true">archlinuxarm.org</domain>
+  </domain-config>
+</network-security-config>
