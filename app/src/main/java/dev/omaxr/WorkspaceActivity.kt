@@ -1,0 +1,70 @@
+package dev.omaxr
+
+import android.os.Bundle
+import com.meta.spatial.core.Entity
+import com.meta.spatial.core.Pose
+import com.meta.spatial.core.Quaternion
+import com.meta.spatial.core.SpatialFeature
+import com.meta.spatial.core.Vector3
+import com.meta.spatial.isdk.IsdkFeature
+import com.meta.spatial.runtime.ReferenceSpace
+import com.meta.spatial.toolkit.AppSystemActivity
+import com.meta.spatial.toolkit.DpPerMeterDisplayOptions
+import com.meta.spatial.toolkit.Grabbable
+import com.meta.spatial.toolkit.PanelRegistration
+import com.meta.spatial.toolkit.QuadShapeOptions
+import com.meta.spatial.toolkit.Transform
+import com.meta.spatial.toolkit.UIPanelSettings
+import com.meta.spatial.toolkit.ViewPanelRegistration
+import com.meta.spatial.toolkit.createPanelEntity
+import com.meta.spatial.vr.VRFeature
+import dev.omaxr.workspace.TerminalPanel
+import dev.omaxr.workspace.Workspace
+
+/**
+ * The AR workspace: passthrough on, no skybox, and the terminal floating in the user's room.
+ * Grab a panel's edge to move it.
+ */
+class WorkspaceActivity : AppSystemActivity() {
+
+  override fun registerFeatures(): List<SpatialFeature> =
+      listOf(VRFeature(this), IsdkFeature(this, spatial, systemManager))
+
+  override fun onCreate(savedInstanceState: Bundle?) {
+    Workspace.init(this)
+    super.onCreate(savedInstanceState)
+  }
+
+  override fun registerPanels(): List<PanelRegistration> =
+      listOf(
+          ViewPanelRegistration(
+              R.id.terminal_panel,
+              { _, context -> TerminalPanel(context) },
+              {
+                UIPanelSettings(
+                    shape = QuadShapeOptions(width = TERMINAL_WIDTH_M, height = TERMINAL_HEIGHT_M),
+                    display = DpPerMeterDisplayOptions(),
+                )
+              },
+          ),
+      )
+
+  override fun onSceneReady() {
+    super.onSceneReady()
+    scene.setReferenceSpace(ReferenceSpace.LOCAL_FLOOR)
+    // AR first: the room is the background.
+    scene.enablePassthrough(true)
+
+    // About an arm and a half away, a little below eye level, tilted back slightly for reading.
+    Entity.createPanelEntity(
+        R.id.terminal_panel,
+        Transform(Pose(Vector3(0f, 1.25f, 1.1f), Quaternion(-8f, 0f, 0f))),
+        Grabbable(),
+    )
+  }
+
+  companion object {
+    const val TERMINAL_WIDTH_M = 1.2f
+    const val TERMINAL_HEIGHT_M = 0.75f
+  }
+}
