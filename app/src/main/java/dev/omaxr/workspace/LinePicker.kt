@@ -1,5 +1,6 @@
 package dev.omaxr.workspace
 
+import dev.omaxr.theme.Look
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
@@ -32,14 +33,14 @@ class LinePicker(context: Context) : LinearLayout(context) {
 
   init {
     orientation = VERTICAL
-    setBackgroundColor(Color.rgb(14, 14, 20))
+    setBackgroundColor(Look.background)
     val bar = LinearLayout(context).apply {
       orientation = HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
       setPadding(0, 0, 0, dp(6))
     }
     hint.apply {
-      setTextColor(Color.rgb(170, 176, 192))
+      setTextColor(Look.muted)
       textSize = 15f
     }
     bar.addView(hint, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
@@ -71,7 +72,7 @@ class LinePicker(context: Context) : LinearLayout(context) {
             text = line.ifEmpty { " " }
             typeface = Typeface.MONOSPACE
             textSize = textSizeSp
-            setTextColor(Color.rgb(220, 226, 240))
+            setTextColor(Look.foreground)
             setPadding(dp(6), dp(3), dp(6), dp(3))
             setOnClickListener { tap(i) }
           })
@@ -116,7 +117,7 @@ class LinePicker(context: Context) : LinearLayout(context) {
 
   private fun render() {
     for (i in 0 until list.childCount) {
-      list.getChildAt(i).setBackgroundColor(if (i in from..to && from >= 0) Color.rgb(40, 70, 104) else Color.TRANSPARENT)
+      list.getChildAt(i).setBackgroundColor(if (i in from..to && from >= 0) Look.selected else Color.TRANSPARENT)
     }
     val count = if (from < 0) 0 else to - from + 1
     hint.text =
@@ -145,11 +146,11 @@ class LinePicker(context: Context) : LinearLayout(context) {
     b.minimumWidth = 0
     b.stateListAnimator = null
     b.setPadding(dp(10), dp(6), dp(10), dp(6))
-    b.setTextColor(if (accent) Color.rgb(10, 20, 30) else Color.rgb(220, 226, 240))
+    b.setTextColor(if (accent) Look.onAccent else Look.foreground)
     b.background =
         GradientDrawable().apply {
           cornerRadius = dp(8).toFloat()
-          setColor(if (accent) Color.rgb(120, 200, 255) else Color.rgb(44, 46, 58))
+          setColor(if (accent) Look.accent else Look.surface)
         }
   }
 

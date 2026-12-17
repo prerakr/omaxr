@@ -1,5 +1,6 @@
 package dev.omaxr.workspace
 
+import dev.omaxr.theme.Look
 import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
@@ -10,11 +11,14 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import dev.omaxr.owl.OwlWidgets
+import dev.omaxr.theme.Themes
+import java.io.File
 
 /**
  * The app's control panel, opened from ☰ on the left controller or the left-palm menu wherever you
- * are: start terminals (also after closing them all), find panels and bring them to you, put the
- * desk widget back. The place for an app launcher, widgets and settings as they arrive.
+ * are: start terminals (also after closing them all), find panels and widgets and bring them to you,
+ * and pick the theme. The place for an app launcher and settings as they arrive.
  */
 class ControlPanel(context: Context, private val actions: Actions) : LinearLayout(context) {
   /** What the panel asks the activity to do in the room. */
@@ -23,9 +27,14 @@ class ControlPanel(context: Context, private val actions: Actions) : LinearLayou
 
     fun bringHere(panel: Workspace.Tabs)
 
-    fun bringWidgetHere()
+    fun bringWidgetHere(file: File)
 
-    fun widgetToDesk()
+    /** Moves a widget's file aside, into .removed/, which takes its panel away. */
+    fun removeWidget(file: File)
+
+    fun widgetsToDesk()
+
+    fun setTheme(name: String)
 
     fun arrange()
 
@@ -36,6 +45,15 @@ class ControlPanel(context: Context, private val actions: Actions) : LinearLayou
   private val body = LinearLayout(context).apply { orientation = VERTICAL }
   private val onState = { render() }
   private val closeArmed = HashSet<Int>()
+  private val removeArmed = HashSet<String>()
+  private val onWidgets =
+      object : OwlWidgets.Listener {
+        override fun added(file: File) = render()
+
+        override fun removed(file: File) = render()
+
+        override fun changed(file: File) {}
+      }
   private var shown = ""
 
   init {
@@ -44,8 +62,8 @@ class ControlPanel(context: Context, private val actions: Actions) : LinearLayou
         GradientDrawable().apply {
           cornerRadius = dp(20).toFloat()
           // Opaque: a translucent panel lets whatever stands behind it show through the text.
-          setColor(Color.rgb(16, 16, 22))
-          setStroke(dp(1), Color.argb(110, 120, 200, 255))
+          setColor(Look.background)
+          setStroke(dp(1), Look.alpha(Look.accent, 110))
         }
     setPadding(dp(18), dp(14), dp(18), dp(14))
     val header = LinearLayout(context).apply {
@@ -57,11 +75,11 @@ class ControlPanel(context: Context, private val actions: Actions) : LinearLayou
           text = "omaxr"
           textSize = 22f
           typeface = Typeface.DEFAULT_BOLD
-          setTextColor(Color.WHITE)
+          setTextColor(Look.foreground)
         })
     status.apply {
       textSize = 14f
-      setTextColor(Color.rgb(150, 156, 172))
+      setTextColor(Look.muted)
       setPadding(dp(12), 0, 0, 0)
       isSingleLine = true
       ellipsize = android.text.TextUtils.TruncateAt.END
@@ -78,18 +96,20 @@ class ControlPanel(context: Context, private val actions: Actions) : LinearLayou
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
     Workspace.stateListeners += onState
+    OwlWidgets.listeners += onWidgets
     render()
   }
 
   override fun onDetachedFromWindow() {
     Workspace.stateListeners -= onState
+    OwlWidgets.listeners -= onWidgets
     super.onDetachedFromWindow()
   }
 
   fun render() {
     // Titles change often while programs run; rebuild only when what's shown would change.
     val now =
-        "${Workspace.status} ${Workspace.phase} $closeArmed " +
+        "${Workspace.status} ${Workspace.phase} $closeArmed $removeArmed ${Themes.current} ${OwlWidgets.files.keys} " +
             Workspace.panels.joinToString("|") { p -> p.terminals.joinToString(",") { "${Workspace.title(it)} ${Workspace.alert(it)}" } }
     if (now == shown) return
     shown = now
@@ -114,7 +134,7 @@ class ControlPanel(context: Context, private val actions: Actions) : LinearLayou
           TextView(context).apply {
             text = (if (needsYou) "● " else "") + tabs
             textSize = 15f
-            setTextColor(if (needsYou) Color.rgb(240, 150, 50) else Color.rgb(220, 226, 240))
+            setTextColor(if (needsYou) Look.attention else Look.foreground)
             isSingleLine = true
             ellipsize = android.text.TextUtils.TruncateAt.END
           }
@@ -130,7 +150,7 @@ class ControlPanel(context: Context, private val actions: Actions) : LinearLayou
               postDelayed({ if (closeArmed.remove(panel.id)) render() }, 3000)
             }
           }
-      if (armed) close.background = rounded(Color.rgb(200, 60, 70))
+      if (armed) close.background = rounded(Look.danger)
       val line = LinearLayout(context).apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
@@ -142,8 +162,61 @@ class ControlPanel(context: Context, private val actions: Actions) : LinearLayou
       body.addView(line)
     }
 
-    section("Desk widget")
-    row(button("Bring here") { actions.bringWidgetHere() }, button("Put on desk") { actions.widgetToDesk() })
+    section("Widgets")
+    if (OwlWidgets.files.isEmpty()) {
+      body.addView(note(if (Workspace.phase == Workspace.Phase.Ready) "None yet. Ask Claude Code for one: every .owl file in ${OwlWidgets.GUEST_DIR} is a widget." else "Widgets arrive with Arch Linux."))
+    }
+    for ((name, file) in OwlWidgets.files) {
+      val armed = name in removeArmed
+      val remove =
+          button(if (armed) "Remove?" else "Remove") {
+            if (removeArmed.remove(name)) {
+              actions.removeWidget(file)
+            } else {
+              removeArmed += name
+              render()
+              postDelayed({ if (removeArmed.remove(name)) render() }, 3000)
+            }
+          }
+      if (armed) remove.background = rounded(Look.danger)
+      val line = LinearLayout(context).apply {
+        orientation = HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
+        setPadding(0, dp(3), 0, dp(3))
+      }
+      line.addView(
+          TextView(context).apply {
+            text = name.removeSuffix(".owl")
+            textSize = 15f
+            setTextColor(Look.foreground)
+            isSingleLine = true
+            ellipsize = android.text.TextUtils.TruncateAt.END
+          },
+          LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+      line.addView(button("Bring here") { actions.bringWidgetHere(file) }, buttonParams())
+      line.addView(remove, buttonParams())
+      body.addView(line)
+    }
+    if (OwlWidgets.files.isNotEmpty()) row(button("Put widgets on the desk") { actions.widgetsToDesk() })
+
+    section("Theme")
+    val themes = Themes.names(context)
+    fun step(by: Int) = themes.getOrNull((themes.indexOf(Themes.current) + by + themes.size) % themes.size.coerceAtLeast(1))
+    val themeLine = LinearLayout(context).apply {
+      orientation = HORIZONTAL
+      gravity = Gravity.CENTER_VERTICAL
+    }
+    themeLine.addView(button("◀") { step(-1)?.let(actions::setTheme) }, buttonParams())
+    themeLine.addView(
+        TextView(context).apply {
+          text = Themes.title(Themes.current)
+          textSize = 16f
+          gravity = Gravity.CENTER
+          setTextColor(Look.foreground)
+        },
+        LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+    themeLine.addView(button("▶") { step(1)?.let(actions::setTheme) }, buttonParams())
+    body.addView(themeLine)
 
     section("Layout")
     row(button("Arrange everything in front of me") { actions.arrange() })
@@ -155,7 +228,7 @@ class ControlPanel(context: Context, private val actions: Actions) : LinearLayou
           text = title.uppercase()
           textSize = 12f
           letterSpacing = 0.08f
-          setTextColor(Color.rgb(120, 200, 255))
+          setTextColor(Look.accent)
           setPadding(0, dp(12), 0, dp(4))
         })
   }
@@ -164,7 +237,7 @@ class ControlPanel(context: Context, private val actions: Actions) : LinearLayou
       TextView(context).apply {
         this.text = text
         textSize = 14f
-        setTextColor(Color.rgb(140, 146, 162))
+        setTextColor(Look.muted)
       }
 
   private fun row(vararg views: View) {
@@ -185,8 +258,8 @@ class ControlPanel(context: Context, private val actions: Actions) : LinearLayou
         minimumHeight = 0
         stateListAnimator = null
         setPadding(dp(12), dp(8), dp(12), dp(8))
-        setTextColor(if (accent) Color.rgb(10, 20, 30) else Color.rgb(220, 226, 240))
-        background = rounded(if (accent) Color.rgb(120, 200, 255) else Color.rgb(44, 46, 58))
+        setTextColor(if (accent) Look.onAccent else Look.foreground)
+        background = rounded(if (accent) Look.accent else Look.surface)
         setOnClickListener { onClick() }
       }
 

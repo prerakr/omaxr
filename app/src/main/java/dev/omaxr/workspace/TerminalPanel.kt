@@ -1,5 +1,6 @@
 package dev.omaxr.workspace
 
+import dev.omaxr.theme.Look
 import android.Manifest
 import android.app.Activity
 import android.content.Context
@@ -85,7 +86,7 @@ class TerminalPanel(context: Context, private val tabs: Workspace.Tabs) : Linear
 
     statusRow.orientation = HORIZONTAL
     statusRow.gravity = Gravity.CENTER_VERTICAL
-    status.setTextColor(Color.rgb(200, 210, 230))
+    status.setTextColor(Look.foreground)
     status.textSize = 15f
     statusRow.addView(status, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
     styleButton(action, accent = true)
@@ -105,7 +106,7 @@ class TerminalPanel(context: Context, private val tabs: Workspace.Tabs) : Linear
       orientation = HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
       visibility = GONE
-      background = rounded(Color.rgb(28, 40, 56))
+      background = rounded(Look.selected)
       setPadding(dp(10), dp(4), dp(4), dp(4))
     }
     linkText.apply {
@@ -189,9 +190,9 @@ class TerminalPanel(context: Context, private val tabs: Workspace.Tabs) : Linear
     prompt.apply {
       hint = IDLE_HINT
       textSize = 18f
-      setTextColor(Color.WHITE)
-      setHintTextColor(Color.rgb(130, 136, 152))
-      background = rounded(Color.rgb(32, 34, 44))
+      setTextColor(Look.foreground)
+      setHintTextColor(Look.muted)
+      background = rounded(Look.surface)
       setPadding(dp(12), dp(10), dp(12), dp(10))
       maxLines = 3
       imeOptions = EditorInfo.IME_ACTION_SEND
@@ -265,7 +266,7 @@ class TerminalPanel(context: Context, private val tabs: Workspace.Tabs) : Linear
           waiting -> Workspace.alertMessage(tabs.selected) ?: "Claude Code needs you"
           else -> Workspace.status
         }
-    status.setTextColor(if (waiting) WAITING else Color.rgb(200, 210, 230))
+    status.setTextColor(if (waiting) WAITING else Look.foreground)
     statusRow.visibility = if (quiet) GONE else VISIBLE
     // A panel with any tab waiting on you stands out from across the room.
     background = frame(tabs.terminals.any { Workspace.alert(it) == Workspace.Alert.Waiting })
@@ -291,7 +292,7 @@ class TerminalPanel(context: Context, private val tabs: Workspace.Tabs) : Linear
 
   private fun showListening(listening: Boolean, message: String?) {
     mic.text = if (listening) "■" else MIC
-    mic.background = rounded(if (listening) Color.rgb(200, 60, 70) else KEY_BACKGROUND)
+    mic.background = rounded(if (listening) Look.danger else KEY_BACKGROUND)
     prompt.hint = message ?: if (listening) "Listening…" else IDLE_HINT
   }
 
@@ -335,24 +336,24 @@ class TerminalPanel(context: Context, private val tabs: Workspace.Tabs) : Linear
       val tab = smallButton(mark + Workspace.title(t)) { Workspace.selectTab(tabs, t) }
       tab.setTextColor(
           when (alert) {
-            Workspace.Alert.Waiting -> Color.rgb(30, 20, 10)
+            Workspace.Alert.Waiting -> Look.onAccent
             Workspace.Alert.Done -> DONE
             Workspace.Alert.Output -> ACCENT
-            Workspace.Alert.None -> if (selected) Color.WHITE else Color.rgb(150, 156, 172)
+            Workspace.Alert.None -> if (selected) Look.foreground else Look.muted
           })
       tab.background =
           rounded(
               when {
                 alert == Workspace.Alert.Waiting -> WAITING
-                selected -> Color.rgb(64, 70, 92)
-                else -> Color.rgb(30, 32, 42)
+                selected -> Look.border
+                else -> Look.surface
               })
       tabStrip.addView(tab, headerParams())
       if (!selected) continue
       if (tabs.terminals.size > 1) tabStrip.addView(smallButton("↗") { Workspace.popOut(tabs, t) }, headerParams())
       val armed = closeArmed == t
       val close = smallButton(if (armed) "Close?" else "×") { onClose(t) }
-      if (armed) close.background = rounded(Color.rgb(200, 60, 70))
+      if (armed) close.background = rounded(Look.danger)
       tabStrip.addView(close, headerParams())
     }
   }
@@ -526,7 +527,7 @@ class TerminalPanel(context: Context, private val tabs: Workspace.Tabs) : Linear
   private fun styleButton(b: Button, accent: Boolean = false) {
     b.isAllCaps = false
     b.textSize = 16f
-    b.setTextColor(if (accent) Color.rgb(10, 20, 30) else KEY_TEXT)
+    b.setTextColor(if (accent) Look.onAccent else KEY_TEXT)
     b.background = rounded(if (accent) ACCENT else KEY_BACKGROUND)
     b.stateListAnimator = null
     b.isSingleLine = true
@@ -554,12 +555,12 @@ class TerminalPanel(context: Context, private val tabs: Workspace.Tabs) : Linear
   private fun sp(v: Int) = (v * resources.displayMetrics.scaledDensity).toInt()
 
   companion object {
-    private val BACKGROUND = Color.rgb(18, 18, 24)
-    private val ACCENT = Color.rgb(120, 200, 255)
-    private val KEY_TEXT = Color.rgb(220, 226, 240)
-    private val KEY_BACKGROUND = Color.rgb(44, 46, 58)
-    private val WAITING = Color.rgb(240, 150, 50)
-    private val DONE = Color.rgb(120, 220, 140)
+    private val BACKGROUND get() = Look.background
+    private val ACCENT get() = Look.accent
+    private val KEY_TEXT get() = Look.foreground
+    private val KEY_BACKGROUND get() = Look.surface
+    private val WAITING get() = Look.attention
+    private val DONE get() = Look.good
     private const val FONT_KEY = "font_sp"
     private const val DEFAULT_FONT_SP = 15
     private const val MIN_FONT_SP = 8

@@ -1,12 +1,13 @@
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.jetbrains.kotlin.android)
+  alias(libs.plugins.kotlin.compose)
   alias(libs.plugins.meta.spatial.plugin)
 }
 
 android {
   namespace = "dev.omaxr"
-  compileSdk = 34
+  compileSdk = 36
 
   defaultConfig {
     applicationId = "dev.omaxr"
@@ -36,13 +37,19 @@ android {
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
     }
   }
-  buildFeatures { buildConfig = true }
+  ndkVersion = "29.0.13599879"
+  externalNativeBuild { cmake { path = file("src/main/cpp/CMakeLists.txt") } }
+  buildFeatures {
+    buildConfig = true
+    compose = true
+  }
   compileOptions {
     sourceCompatibility = JavaVersion.VERSION_17
     targetCompatibility = JavaVersion.VERSION_17
   }
-  kotlinOptions { jvmTarget = "17" }
 }
+
+kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
 
 dependencies {
   implementation(libs.androidx.core.ktx)
@@ -59,6 +66,13 @@ dependencies {
   implementation(libs.meta.spatial.sdk.isdk)
   implementation(libs.meta.spatial.sdk.mruk)
   implementation(libs.kotlinx.serialization.json)
+
+  // OWL widgets: the language (vendored from Omalauncher) and Compose, which draws them.
+  implementation(project(":owl"))
+  implementation(libs.compose.runtime)
+  implementation(libs.compose.foundation)
+  implementation(libs.compose.ui)
+  implementation(libs.androidsvg)
 
   testImplementation(libs.junit)
 }

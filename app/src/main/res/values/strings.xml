@@ -1,4 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
   <string name="app_name">omaxr</string>
+  <!-- Omalauncher's corner styles, used by its LauncherStyle -->
+  <string name="style_corners_edge">Edge</string>
+  <string name="style_corners_soft">Soft</string>
+  <string name="style_corners_round">Round</string>
 </resources>

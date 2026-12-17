@@ -1,0 +1,37 @@
+widget "desk" {
+  // The time, the headset and this Arch system at a glance, standing on your desk.
+  meta { owl: 10; description: "The time, the headset's battery, Claude Code and Linux at a glance"; version: "1.0"; license: "MIT" }
+
+  size: 3x4
+
+  source now = clock every 1m
+  source bat = android.battery
+  source claude = cmd("pgrep -x claude >/dev/null && echo running || echo idle") every 10s
+  source projects = cmd("ls -d ~/*/ 2>/dev/null | wc -l") every 1m
+  source mem = cmd("free -b | awk '/Mem:/ {print $2, $3}'") every 10s
+
+  let total = num(words(mem)[0])
+  let used = num(words(mem)[1])
+  let pct = total ? used / total * 100 : null
+
+  component Line(label, value, color) {
+    Row {
+      fill: width
+      Text { text: label; style: muted; weight: 1; maxLines: 1 }
+      Text { text: value; color: color ?? foreground; maxLines: 1 }
+    }
+  }
+
+  Column {
+    gap: 4
+    Text { text: "desk"; style: muted }
+    Text { text: fmtTime(now, "HH:mm"); style: huge; maxLines: 1 }
+    Text { text: lower(fmtTime(now, "EEEE, d MMMM")); style: small; color: muted; maxLines: 1 }
+    Spacer { height: 6 }
+    Line { label: "headset"; value: bat == null ? "…" : "${bat.level}%${bat.charging ? " charging" : ""}"; color: bat != null && bat.level < 20 && !bat.charging ? red : null }
+    Line { label: "claude code"; value: claude ?? "…"; color: claude == "running" ? green : null }
+    Line { label: "projects"; value: projects ?? "…"; color: null }
+    Line { label: "memory"; value: pct == null ? "…" : "${round(pct)}%"; color: pct != null && pct > 85 ? red : null }
+    Progress { value: pct ?? 0; color: pct != null && pct > 85 ? red : accent }
+  }
+}

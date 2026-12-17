@@ -1,5 +1,6 @@
 package dev.omaxr.workspace
 
+import dev.omaxr.theme.Look
 import android.content.Context
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
@@ -30,7 +31,7 @@ class CommandPalette(context: Context) : LinearLayout(context) {
 
   init {
     orientation = VERTICAL
-    setBackgroundColor(Color.rgb(14, 14, 20))
+    setBackgroundColor(Look.background)
     val bar = LinearLayout(context).apply {
       orientation = HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
@@ -40,9 +41,9 @@ class CommandPalette(context: Context) : LinearLayout(context) {
       hint = "Search commands"
       textSize = 17f
       isSingleLine = true
-      setTextColor(Color.WHITE)
-      setHintTextColor(Color.rgb(130, 136, 152))
-      background = rounded(Color.rgb(32, 34, 44))
+      setTextColor(Look.foreground)
+      setHintTextColor(Look.muted)
+      background = rounded(Look.surface)
       setPadding(dp(12), dp(8), dp(12), dp(8))
       imeOptions = EditorInfo.IME_ACTION_GO
       setOnEditorActionListener { _, _, _ -> filtered().firstOrNull()?.let { run(it) }; true }
@@ -64,8 +65,8 @@ class CommandPalette(context: Context) : LinearLayout(context) {
           minWidth = 0
           minimumWidth = 0
           stateListAnimator = null
-          setTextColor(Color.rgb(220, 226, 240))
-          background = rounded(Color.rgb(44, 46, 58))
+          setTextColor(Look.foreground)
+          background = rounded(Look.surface)
           setPadding(dp(12), dp(6), dp(12), dp(6))
           setOnClickListener { close() }
         },
@@ -103,14 +104,14 @@ class CommandPalette(context: Context) : LinearLayout(context) {
               text = group.uppercase()
               textSize = 12f
               letterSpacing = 0.08f
-              setTextColor(Color.rgb(120, 200, 255))
+              setTextColor(Look.accent)
               setPadding(dp(8), dp(10), dp(8), dp(4))
             })
       }
       val row = LinearLayout(context).apply {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER_VERTICAL
-        background = rounded(Color.rgb(26, 28, 38))
+        background = rounded(Look.mix(Look.surface, Look.background, 0.5f))
         setPadding(dp(12), dp(9), dp(12), dp(9))
         isClickable = true
         setOnClickListener { run(c) }
@@ -119,7 +120,7 @@ class CommandPalette(context: Context) : LinearLayout(context) {
           TextView(context).apply {
             text = c.label
             textSize = 17f
-            setTextColor(Color.WHITE)
+            setTextColor(Look.foreground)
           },
           LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
       if (c.hint.isNotEmpty()) {
@@ -127,7 +128,7 @@ class CommandPalette(context: Context) : LinearLayout(context) {
             TextView(context).apply {
               text = c.hint
               textSize = 14f
-              setTextColor(Color.rgb(140, 146, 162))
+              setTextColor(Look.muted)
             })
       }
       list.addView(row, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(3) })
@@ -137,7 +138,7 @@ class CommandPalette(context: Context) : LinearLayout(context) {
           TextView(context).apply {
             text = "No command matches"
             textSize = 16f
-            setTextColor(Color.rgb(140, 146, 162))
+            setTextColor(Look.muted)
             setPadding(dp(8), dp(12), dp(8), dp(12))
           })
     }

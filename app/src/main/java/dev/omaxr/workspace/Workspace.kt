@@ -57,6 +57,11 @@ object Workspace : TerminalSessionClient {
   private val pendingStartups = HashMap<TerminalSession, String>()
   private var startedPanels = false
 
+  /** Every terminal takes the theme's colours again, after [dev.omaxr.theme.Themes] changed them. */
+  fun recolor() {
+    sessions.values.forEach { it.emulator?.mColors?.reset() }
+  }
+
   /** Every terminal panel, oldest first. Change it only through the functions below. */
   val panels = mutableListOf<Tabs>()
   private val sessions = HashMap<Int, TerminalSession>()
@@ -240,6 +245,23 @@ object Workspace : TerminalSessionClient {
     if (panels.isEmpty()) newPanel(null)
   }
 
+  /**
+   * Runs [command] in a new tab of the panel last used (a new panel if none is open), leaving a shell
+   * when it ends: what a widget's terminal("...") does.
+   */
+  fun openCommand(command: String) {
+    val panel = panels.firstOrNull { active in it.terminals } ?: panels.lastOrNull()
+    if (panel == null) {
+      startedPanels = true
+      val p = Tabs(nextPanel++)
+      panels += p
+      newTab(p, startup = command)
+      panelListeners.forEach { it.added(p, null) }
+    } else {
+      newTab(panel, startup = command)
+    }
+  }
+
   /** A new panel with one fresh tab of [type], placed beside [from] (or in front of you) by whoever listens. */
   fun newPanel(from: Tabs?, type: TabType = TabType.Shell): Tabs {
     startedPanels = true
@@ -263,9 +285,9 @@ object Workspace : TerminalSessionClient {
   }
 
   /** Opens a new tab of [type] in [panel] and shows it. Its shell starts when the panel shows it. */
-  fun newTab(panel: Tabs, type: TabType = TabType.Shell): Int {
+  fun newTab(panel: Tabs, type: TabType = TabType.Shell, startup: String? = type.startup): Int {
     val terminal = nextTerminal++
-    type.startup?.let { startups[terminal] = it }
+    startup?.let { startups[terminal] = it }
     panel.terminals += terminal
     panel.selected = terminal
     active = terminal

@@ -5,6 +5,7 @@ import android.content.pm.PackageManager
 import android.util.Log
 import android.os.Bundle
 import android.view.View
+import java.io.File
 import com.meta.spatial.core.Entity
 import com.meta.spatial.core.Pose
 import com.meta.spatial.core.Quaternion
@@ -30,25 +31,34 @@ import com.meta.spatial.vr.VRFeature
 import dev.omaxr.room.MenuButton
 import dev.omaxr.room.Placement
 import dev.omaxr.room.UntilDone
+import dev.omaxr.owl.OmaxrServices
+import dev.omaxr.owl.OwlPanel
+import dev.omaxr.owl.OwlWidgets
+import dev.omaxr.theme.Themes
 import dev.omaxr.workspace.ControlPanel
-import dev.omaxr.workspace.DeskWidget
 import dev.omaxr.workspace.TerminalPanel
 import dev.omaxr.workspace.Workspace
 
 /**
- * The AR workspace: passthrough on, no skybox, the terminal floating in front of the user and a
- * widget standing on their real desk, found in the room scan (Space Setup) through MRUK. Grab a
+ * The AR workspace: passthrough on, no skybox, the terminal floating in front of the user and Owl
+ * widgets standing on their real desk, found in the room scan (Space Setup) through MRUK. Grab a
  * panel's edge to move it, or a corner to resize it: the panel lays itself out again at the new size,
- * so a bigger terminal shows more lines and a smaller widget stays readable.
+ * so a bigger terminal shows more lines and a widget reflows.
  */
-class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener, ControlPanel.Actions {
+class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener, ControlPanel.Actions, OwlWidgets.Listener {
   private lateinit var mruk: MRUKFeature
   /** Each terminal panel's entity, by [Workspace.Tabs.id]. */
   private val terminals = LinkedHashMap<Int, Entity>()
-  private var widget: Entity? = null
+  /** Each Owl widget's panel entity and view, by file name. */
+  private val widgets = LinkedHashMap<String, Entity>()
+  private val widgetViews = HashMap<String, OwlPanel>()
+  /** The size each widget's panel was made at, to make it again when its `size:` changes. */
+  private val widgetSizes = HashMap<String, Pair<Float, Float>>()
+  private val owlServices by lazy { OmaxrServices(applicationContext) }
   private var control: Entity? = null
   private var controlShown = false
-  private var deskView: DeskWidget? = null
+  private val onWorkspace = { if (Workspace.phase == Workspace.Phase.Ready) OwlWidgets.start(this) }
+  private val onTheme = { restyle() }
   private val placement = UntilDone { place() }
   private var terminalPlaced = false
   private var widgetPlaced = false
@@ -65,10 +75,15 @@ class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener, ControlP
 
   override fun onCreate(savedInstanceState: Bundle?) {
     Workspace.init(this)
+    Themes.load(this)
     super.onCreate(savedInstanceState)
     systemManager.registerSystem(placement)
     systemManager.registerSystem(MenuButton { toggleControlPanel() })
     Workspace.openControlPanel = { showControlPanel() }
+    // The widgets folder, its docs and the note for agents, whether or not the scene is up yet.
+    Workspace.stateListeners += onWorkspace
+    Themes.listeners += onTheme
+    OwlWidgets.start(this)
     if (checkSelfPermission(USE_SCENE) != PackageManager.PERMISSION_GRANTED) {
       requestPermissions(arrayOf(USE_SCENE), REQUEST_SCENE)
     }
@@ -135,31 +150,21 @@ class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener, ControlP
       terminalPlaced = true
     }
     if (widgetPlaced) return true
-    val w = widget ?: return false
     val result = scan
     if (result == null && !scanDenied) return false
-    // Front right of where the user sits, out of the way of a laptop or keyboard in the middle.
-    val target = head.t + forward * 0.45f + right * 0.42f
+    // In a row along the desk, from front right of where the user sits: out of the way of a laptop or
+    // keyboard in the middle.
     val table = if (result == MRUKLoadDeviceResult.SUCCESS) Placement.nearestTable(mruk, head) else null
-    val note: String?
-    val position =
-        if (table != null) {
-          note = null
-          Placement.onTable(table, target, WIDGET_HEIGHT_M)
-        } else {
-          note =
-              when {
-                scanDenied -> "Allow spatial data to put this on your desk"
-                result == MRUKLoadDeviceResult.SUCCESS -> "No desk in your room scan: mark it in Space Setup"
-                result == MRUKLoadDeviceResult.ERROR_NO_ROOMS_FOUND -> "No room scan yet: run Space Setup"
-                else -> "Couldn't load the room scan ($result)"
-              }
-          head.t + forward * 0.6f + right * 0.3f + Vector3(0f, -0.35f, 0f)
-        }
-    w.setComponent(Transform(Placement.facing(head, position, tilt = true)))
-    deskView?.setNote(note)
+    var along = 0f
+    for ((name, entity) in widgets) {
+      val (w, h) = widgetSize(name)
+      val target = head.t + forward * 0.45f + right * (0.32f + along + w / 2)
+      val position = if (table != null) Placement.onTable(table, target, h) else target + forward * 0.15f + Vector3(0f, -0.35f, 0f)
+      entity.setComponent(Transform(Placement.facing(head, position, tilt = true)))
+      along += w + WIDGET_GAP_M
+    }
     widgetPlaced = true
-    Log.i(TAG, "desk widget placed ${if (table != null) "on the table" else "in the air: $note"} at $position")
+    Log.i(TAG, "${widgets.size} widget(s) placed ${if (table != null) "on the table" else "in the air (scan: $result)"}")
     return true
   }
 
@@ -175,8 +180,8 @@ class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener, ControlP
    * `--es prompt '...'` sends a prompt as the prompt bar does; `--ez listen true` taps the mic;
    * `--ez place true` places the panels again around where the headset is now; `--ez tab true` and
    * `--ez panel true` open a tab or a panel next to the terminal last used; `--ez menu true` toggles
-   * the control panel, as ☰ does; `--es control shell|claude|bring|widget-here|widget-desk|arrange|close-all`
-   * does what the control panel's buttons do.
+   * the control panel, as ☰ does; `--es control shell|claude|bring|widget-here|widget-desk|arrange|close-all|theme`
+   * does what the control panel's buttons do; `--es theme gruvbox` picks a theme.
    */
   private fun handleDebugIntent(intent: Intent?) {
     if (!BuildConfig.DEBUG || intent == null) return
@@ -192,12 +197,14 @@ class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener, ControlP
         "shell" -> newTerminal(Workspace.TabType.Shell)
         "claude" -> newTerminal(Workspace.TabType.Claude)
         "bring" -> Workspace.panels.firstOrNull()?.let { bringHere(it) }
-        "widget-here" -> bringWidgetHere()
-        "widget-desk" -> widgetToDesk()
+        "widget-here" -> OwlWidgets.files.values.firstOrNull()?.let { bringWidgetHere(it) }
+        "widget-desk" -> widgetsToDesk()
+        "theme" -> Themes.next(this)
         "arrange" -> arrange()
         "close-all" -> Workspace.panels.toList().forEach { Workspace.closePanel(it) }
       }
     }
+    intent.getStringExtra("theme")?.let { setTheme(it) }
     if (intent.getBooleanExtra("listen", false)) Workspace.listenRequest?.invoke()
     if (intent.getBooleanExtra("place", false)) {
       terminalPlaced = false
@@ -222,18 +229,6 @@ class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener, ControlP
                 )
               },
           ),
-          ViewPanelRegistration(
-              R.id.desk_widget,
-              { _, context -> DeskWidget(context).also { deskView = it } },
-              {
-                UIPanelSettings(
-                    shape = QuadShapeOptions(width = WIDGET_WIDTH_M, height = WIDGET_HEIGHT_M),
-                    // Twice the default density: seen from arm's length on a desk, text can be
-                    // physically smaller than on the terminal a metre away.
-                    display = DpPerMeterDisplayOptions(dpPerMeter = WIDGET_DP_PER_METER),
-                )
-              },
-          ),
       )
 
   override fun onSceneReady() {
@@ -248,24 +243,20 @@ class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener, ControlP
     Workspace.ensurePanel()
     Workspace.panels.forEach { spawnTerminal(it, Pose(Vector3(0f, 1.25f, 1.1f), Quaternion(-8f, 0f, 0f))) }
     Workspace.panelListeners += this
-    control =
-        Entity.createPanelEntity(
-            R.id.control_panel,
-            Transform(HIDDEN),
-            Grabbable(),
-            Visible(false),
-        )
-    widget =
-        Entity.createPanelEntity(
-            R.id.desk_widget,
-            Transform(Pose(Vector3(0.4f, 0.9f, 0.6f))),
-            Grabbable(),
-            resizable(min = Vector2(0.12f, 0.08f), max = Vector2(0.9f, 0.7f)),
-        )
+    control = createControl(HIDDEN, shown = false)
+    // Widgets: one panel per .owl file, now and as agents write more.
+    OwlWidgets.listeners += this
+    OwlWidgets.files.values.forEach { added(it) }
   }
+
+  private fun createControl(pose: Pose, shown: Boolean) =
+      Entity.createPanelEntity(R.id.control_panel, Transform(pose), Grabbable(), Visible(shown))
 
   override fun onDestroy() {
     Workspace.panelListeners -= this
+    OwlWidgets.listeners -= this
+    Workspace.stateListeners -= onWorkspace
+    Themes.listeners -= onTheme
     Workspace.openControlPanel = null
     super.onDestroy()
   }
@@ -308,6 +299,98 @@ class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener, ControlP
           else -> Pose(Vector3(0f, 1.25f, 1.1f))
         }
     spawnTerminal(panel, pose)
+  }
+
+  /** A widget's first size: its `size: 3x4` in cells of [CELL_M], 3x3 without one. */
+  private fun widgetSize(name: String): Pair<Float, Float> {
+    val text = runCatching { OwlWidgets.files[name]?.readText() }.getOrNull().orEmpty()
+    val m = Regex("""(?m)^\s*size:\s*(\d+)\s*x\s*(\d+)""").find(text)
+    val cols = m?.groupValues?.get(1)?.toIntOrNull()?.coerceIn(1, 8) ?: 3
+    val rows = m?.groupValues?.get(2)?.toIntOrNull()?.coerceIn(1, 8) ?: 3
+    return cols * CELL_M to rows * CELL_M
+  }
+
+  private fun spawnWidget(file: File, pose: Pose) {
+    val (w, h) = widgetSize(file.name)
+    widgetSizes[file.name] = w to h
+    val viewId = View.generateViewId()
+    registerPanel(
+        ViewPanelRegistration(
+            viewId,
+            { _, context -> OwlPanel(context, owlServices, file).also { widgetViews[file.name] = it } },
+            {
+              UIPanelSettings(
+                  shape = QuadShapeOptions(width = w, height = h),
+                  // Twice the default density: seen from arm's length on a desk, text can be
+                  // physically smaller than on the terminal a metre away.
+                  display = DpPerMeterDisplayOptions(dpPerMeter = WIDGET_DP_PER_METER),
+              )
+            },
+        ))
+    widgets[file.name] =
+        Entity.createPanelEntity(viewId, Transform(pose), Grabbable(), resizable(min = Vector2(0.1f, 0.08f), max = Vector2(1.2f, 1.0f)))
+  }
+
+  // OwlWidgets.Listener
+  override fun added(file: File) {
+    val head = Placement.head(systemManager)
+    // Before placement, wherever; placement lines them up on the desk. After it, a new widget (an agent
+    // just wrote it) appears in front of the user.
+    val pose = if (widgetPlaced && head != null) widgetSpotInFront(head, file.name) else Pose(Vector3(0.4f, 0.9f, 0.6f))
+    spawnWidget(file, pose)
+  }
+
+  override fun removed(file: File) {
+    widgets.remove(file.name)?.destroy()
+    widgetViews.remove(file.name)
+    widgetSizes.remove(file.name)
+  }
+
+  override fun changed(file: File) {
+    val entity = widgets[file.name]
+    if (entity != null && widgetSize(file.name) != widgetSizes[file.name]) {
+      // A new size: a panel's size is set when it's made, so make it again where it stands.
+      val pose = entity.getComponent<Transform>().transform
+      entity.destroy()
+      widgetViews.remove(file.name)
+      spawnWidget(file, pose)
+    } else {
+      widgetViews[file.name]?.reload()
+    }
+  }
+
+  /** In front of the user, below eye level, stepping right past any widget already there. */
+  private fun widgetSpotInFront(head: Pose, name: String): Pose {
+    val forward = Placement.forward(head)
+    val right = Placement.right(forward)
+    val (w, _) = widgetSize(name)
+    var position = head.t + forward * 0.55f + Vector3(0f, -0.25f, 0f)
+    repeat(8) {
+      val taken = widgets.filterKeys { it != name }.values.any { (it.getComponent<Transform>().transform.t - position).length() < w * 0.8f }
+      if (!taken) return Placement.facing(head, position, tilt = true)
+      position += right * (w + WIDGET_GAP_M)
+    }
+    return Placement.facing(head, position, tilt = true)
+  }
+
+  /**
+   * A new theme: Owl widgets follow by themselves (Compose reads the palette); terminals take the new
+   * colours, and omaxr's own panels are made again where they stand, since a view reads its colours
+   * once.
+   */
+  private fun restyle() {
+    Workspace.recolor()
+    for (panel in Workspace.panels) {
+      val old = terminals.remove(panel.id) ?: continue
+      val pose = old.getComponent<Transform>().transform
+      old.destroy()
+      spawnTerminal(panel, pose)
+    }
+    control?.let { old ->
+      val pose = old.getComponent<Transform>().transform
+      old.destroy()
+      control = createControl(pose, controlShown)
+    }
   }
 
   override fun removed(panel: Workspace.Tabs) {
@@ -359,15 +442,22 @@ class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener, ControlP
     entity.setComponent(Transform(pose))
   }
 
-  override fun bringWidgetHere() {
+  override fun bringWidgetHere(file: File) {
     val head = Placement.head(systemManager) ?: return
     closeControlPanel()
-    val forward = Placement.forward(head)
-    val position = head.t + forward * 0.55f + Placement.right(forward) * 0.2f + Vector3(0f, -0.25f, 0f)
-    widget?.setComponent(Transform(Placement.facing(head, position, tilt = true)))
+    widgets[file.name]?.setComponent(Transform(widgetSpotInFront(head, file.name)))
   }
 
-  override fun widgetToDesk() {
+  override fun removeWidget(file: File) {
+    val aside = File(File(file.parentFile, ".removed"), file.name)
+    aside.parentFile?.mkdirs()
+    aside.delete()
+    if (!file.renameTo(aside)) Log.w(TAG, "couldn't move $file aside")
+  }
+
+  override fun setTheme(name: String) = Themes.set(this, name)
+
+  override fun widgetsToDesk() {
     closeControlPanel()
     widgetPlaced = false
     placement.reset()
@@ -416,8 +506,9 @@ class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener, ControlP
     const val CONTROL_WIDTH_M = 0.5f
     const val CONTROL_HEIGHT_M = 0.46f
     private val HIDDEN = Pose(Vector3(0f, -50f, 0f))
-    const val WIDGET_WIDTH_M = 0.32f
-    const val WIDGET_HEIGHT_M = 0.26f
     const val WIDGET_DP_PER_METER = 1000f
+    /** An Owl grid cell: 90 dp at [WIDGET_DP_PER_METER], about a phone launcher's. */
+    const val CELL_M = 0.09f
+    const val WIDGET_GAP_M = 0.04f
   }
 }
