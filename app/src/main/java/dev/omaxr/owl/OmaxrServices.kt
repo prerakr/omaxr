@@ -163,7 +163,7 @@ class OmaxrServices(private val context: Context) : Services {
   private fun modes(): Value {
     val power = context.getSystemService(android.os.PowerManager::class.java)
     val net = context.getSystemService(android.net.ConnectivityManager::class.java)
-    val caps = net.getNetworkCapabilities(net.activeNetwork)
+    val caps = runCatching { net.getNetworkCapabilities(net.activeNetwork) }.getOrNull()
     fun global(name: String) = android.provider.Settings.Global.getInt(context.contentResolver, name, 0) == 1
     val brightness = android.provider.Settings.System.getInt(context.contentResolver, android.provider.Settings.System.SCREEN_BRIGHTNESS, -1)
     return Obj(

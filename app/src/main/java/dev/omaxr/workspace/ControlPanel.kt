@@ -34,6 +34,8 @@ class ControlPanel(context: Context, private val actions: Actions) : LinearLayou
 
     fun widgetsToDesk()
 
+    fun openGallery()
+
     fun setTheme(name: String)
 
     fun arrange()
@@ -163,8 +165,9 @@ class ControlPanel(context: Context, private val actions: Actions) : LinearLayou
     }
 
     section("Widgets")
+    row(button("Browse the widget gallery", accent = true) { actions.openGallery() })
     if (OwlWidgets.files.isEmpty()) {
-      body.addView(note(if (Workspace.phase == Workspace.Phase.Ready) "None yet. Ask Claude Code for one: every .owl file in ${OwlWidgets.GUEST_DIR} is a widget." else "Widgets arrive with Arch Linux."))
+      body.addView(note(if (Workspace.phase == Workspace.Phase.Ready) "None yet. Add one from the gallery, or ask Claude Code: every .owl file in ${OwlWidgets.GUEST_DIR} is a widget." else "Widgets arrive with Arch Linux."))
     }
     for ((name, file) in OwlWidgets.files) {
       val armed = name in removeArmed

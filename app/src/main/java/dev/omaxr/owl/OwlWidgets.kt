@@ -1,6 +1,8 @@
 package dev.omaxr.owl
 
 import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import android.os.FileObserver
 import android.os.Handler
 import android.os.Looper
@@ -31,6 +33,10 @@ object OwlWidgets {
 
   val listeners = ArrayList<Listener>()
 
+  /** Bumped whenever a widget comes, goes or changes, for Compose views that list them. */
+  var revision by androidx.compose.runtime.mutableIntStateOf(0)
+    private set
+
   /** The widget files shown now, by name. */
   val files = LinkedHashMap<String, File>()
   private val stamps = HashMap<String, Long>()
@@ -45,12 +51,30 @@ object OwlWidgets {
   /** Errors for a widget, as text an agent can read: `.errors/<name>.txt` next to the widgets. */
   fun errorFile(file: File) = File(File(file.parentFile, ".errors"), file.name + ".txt")
 
+  /**
+   * Takes a widget out of the room by moving its file into `.removed/` (where it can be fetched back
+   * from); its panel goes with it.
+   */
+  fun remove(file: File): Boolean {
+    val aside = File(File(file.parentFile, ".removed"), file.name)
+    aside.parentFile?.mkdirs()
+    aside.delete()
+    if (!file.renameTo(aside)) {
+      Log.w(TAG, "couldn't move $file aside")
+      return false
+    }
+    errorFile(file).delete()
+    Store.forget(file)
+    return true
+  }
+
   /** Starts watching once Arch is installed; safe to call again. */
   fun start(context: Context) {
     app = context.applicationContext
     if (Workspace.phase != Workspace.Phase.Ready || observer != null) return
     val dir = dir()
     seed(dir)
+    Store.init(app)
     observer =
         object : FileObserver(dir, CREATE or CLOSE_WRITE or DELETE or MOVED_FROM or MOVED_TO) {
               override fun onEvent(event: Int, path: String?) {
@@ -71,7 +95,18 @@ object OwlWidgets {
     }, 300)
   }
 
+  /** Widgets removed earlier, which [putBack] can return to the room. */
+  fun removed(): List<File> =
+      File(dir(), ".removed").listFiles { f -> f.isFile && f.name.endsWith(".owl") }.orEmpty().sortedByDescending { it.lastModified() }
+
+  fun putBack(file: File): Boolean {
+    val back = File(dir(), file.name)
+    if (back.exists()) return false
+    return file.renameTo(back).also { if (it) revision++ }
+  }
+
   private fun scan() {
+    revision++
     val found = dir().listFiles { f -> f.isFile && f.name.endsWith(".owl") }.orEmpty().sortedBy { it.name }
     val names = found.map { it.name }.toSet()
     for (name in files.keys.toList()) {
@@ -143,6 +178,13 @@ object OwlWidgets {
       val examples = File(dir, "examples")
       for (name in app.assets.list("owl/examples").orEmpty()) copyAsset("owl/examples/$name", File(examples, name))
       File(dir, "README.md").writeText(README)
+      // Store widgets keep their files under Omalauncher's folder: let it be ours.
+      val config = dir.parentFile!!.parentFile!!
+      val legacy = File(config, "omalauncher")
+      if (!legacy.exists() && java.nio.file.Files.notExists(legacy.toPath(), java.nio.file.LinkOption.NOFOLLOW_LINKS)) {
+        runCatching { java.nio.file.Files.createSymbolicLink(legacy.toPath(), java.nio.file.Paths.get("omaxr")) }
+            .onFailure { Log.w(TAG, "couldn't link $legacy", it) }
+      }
       val claudeMd = File(Workspace.proot.rootfs, "root/CLAUDE.md")
       val old = if (claudeMd.exists()) claudeMd.readText() else ""
       val kept = old.lines().filterNot { it.startsWith("Desk widget: ~/widgets/desk.json") }.joinToString("\n").trimEnd()

@@ -2,4 +2,5 @@
 <resources>
 
   <item name="control_panel" type="id" />
+  <item name="gallery_panel" type="id" />
 </resources>

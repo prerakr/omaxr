@@ -6,6 +6,7 @@ import android.util.Log
 import android.os.Bundle
 import android.view.View
 import java.io.File
+import kotlinx.coroutines.launch
 import com.meta.spatial.core.Entity
 import com.meta.spatial.core.Pose
 import com.meta.spatial.core.Quaternion
@@ -31,6 +32,7 @@ import com.meta.spatial.vr.VRFeature
 import dev.omaxr.room.MenuButton
 import dev.omaxr.room.Placement
 import dev.omaxr.room.UntilDone
+import dev.omaxr.owl.GalleryPanel
 import dev.omaxr.owl.OmaxrServices
 import dev.omaxr.owl.OwlPanel
 import dev.omaxr.owl.OwlWidgets
@@ -45,7 +47,8 @@ import dev.omaxr.workspace.Workspace
  * panel's edge to move it, or a corner to resize it: the panel lays itself out again at the new size,
  * so a bigger terminal shows more lines and a widget reflows.
  */
-class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener, ControlPanel.Actions, OwlWidgets.Listener {
+class WorkspaceActivity :
+    AppSystemActivity(), Workspace.PanelListener, ControlPanel.Actions, GalleryPanel.Actions, OwlWidgets.Listener {
   private lateinit var mruk: MRUKFeature
   /** Each terminal panel's entity, by [Workspace.Tabs.id]. */
   private val terminals = LinkedHashMap<Int, Entity>()
@@ -57,6 +60,8 @@ class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener, ControlP
   private val owlServices by lazy { OmaxrServices(applicationContext) }
   private var control: Entity? = null
   private var controlShown = false
+  private var gallery: Entity? = null
+  private var galleryShown = false
   private val onWorkspace = { if (Workspace.phase == Workspace.Phase.Ready) OwlWidgets.start(this) }
   private val onTheme = { restyle() }
   private val placement = UntilDone { place() }
@@ -180,8 +185,9 @@ class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener, ControlP
    * `--es prompt '...'` sends a prompt as the prompt bar does; `--ez listen true` taps the mic;
    * `--ez place true` places the panels again around where the headset is now; `--ez tab true` and
    * `--ez panel true` open a tab or a panel next to the terminal last used; `--ez menu true` toggles
-   * the control panel, as ☰ does; `--es control shell|claude|bring|widget-here|widget-desk|arrange|close-all|theme`
-   * does what the control panel's buttons do; `--es theme gruvbox` picks a theme.
+   * the control panel, as ☰ does; `--es control shell|claude|bring|widget-here|widget-desk|arrange|close-all|theme|gallery`
+   * does what the control panel's buttons do; `--es theme gruvbox` picks a theme; `--es add-widget author/name`
+   * adds a store widget and `--es remove-widget file.owl` removes one, as the gallery does.
    */
   private fun handleDebugIntent(intent: Intent?) {
     if (!BuildConfig.DEBUG || intent == null) return
@@ -200,11 +206,20 @@ class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener, ControlP
         "widget-here" -> OwlWidgets.files.values.firstOrNull()?.let { bringWidgetHere(it) }
         "widget-desk" -> widgetsToDesk()
         "theme" -> Themes.next(this)
+        "gallery" -> openGallery()
         "arrange" -> arrange()
         "close-all" -> Workspace.panels.toList().forEach { Workspace.closePanel(it) }
       }
     }
     intent.getStringExtra("theme")?.let { setTheme(it) }
+    intent.getStringExtra("add-widget")?.let { id ->
+      kotlinx.coroutines.MainScope().launch {
+        dev.omaxr.owl.Store.refreshIfStale()
+        val e = dev.omaxr.owl.Store.entries.firstOrNull { it.id == id }
+        Log.i(TAG, "add-widget $id: " + (if (e == null) "not in the store" else dev.omaxr.owl.Store.install(e) ?: "added"))
+      }
+    }
+    intent.getStringExtra("remove-widget")?.let { name -> OwlWidgets.files[name]?.let { removeWidget(it) } }
     if (intent.getBooleanExtra("listen", false)) Workspace.listenRequest?.invoke()
     if (intent.getBooleanExtra("place", false)) {
       terminalPlaced = false
@@ -219,6 +234,16 @@ class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener, ControlP
 
   override fun registerPanels(): List<PanelRegistration> =
       listOf(
+          ViewPanelRegistration(
+              R.id.gallery_panel,
+              { _, context -> GalleryPanel(context, this) },
+              {
+                UIPanelSettings(
+                    shape = QuadShapeOptions(width = GALLERY_WIDTH_M, height = GALLERY_HEIGHT_M),
+                    display = DpPerMeterDisplayOptions(dpPerMeter = 1000f),
+                )
+              },
+          ),
           ViewPanelRegistration(
               R.id.control_panel,
               { _, context -> ControlPanel(context, this) },
@@ -244,9 +269,38 @@ class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener, ControlP
     Workspace.panels.forEach { spawnTerminal(it, Pose(Vector3(0f, 1.25f, 1.1f), Quaternion(-8f, 0f, 0f))) }
     Workspace.panelListeners += this
     control = createControl(HIDDEN, shown = false)
+    gallery = createGallery(HIDDEN, shown = false)
     // Widgets: one panel per .owl file, now and as agents write more.
     OwlWidgets.listeners += this
     OwlWidgets.files.values.forEach { added(it) }
+  }
+
+  private fun createGallery(pose: Pose, shown: Boolean) =
+      Entity.createPanelEntity(
+          R.id.gallery_panel,
+          Transform(pose),
+          Grabbable(),
+          Visible(shown),
+          resizable(min = Vector2(0.7f, 0.5f), max = Vector2(2.0f, 1.3f)),
+      )
+
+  // GalleryPanel.Actions
+  /** In front of the user at about arm's length, just below eye level. */
+  override fun openGallery() {
+    val head = Placement.head(systemManager) ?: return
+    closeControlPanel()
+    val g = gallery ?: return
+    val forward = Placement.forward(head)
+    g.setComponent(Transform(Placement.facing(head, head.t + forward * 0.95f + Vector3(0f, -0.08f, 0f))))
+    g.setComponent(Visible(true))
+    galleryShown = true
+  }
+
+  override fun closeGallery() {
+    val g = gallery ?: return
+    g.setComponent(Visible(false))
+    g.setComponent(Transform(HIDDEN))
+    galleryShown = false
   }
 
   private fun createControl(pose: Pose, shown: Boolean) =
@@ -336,7 +390,12 @@ class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener, ControlP
     val head = Placement.head(systemManager)
     // Before placement, wherever; placement lines them up on the desk. After it, a new widget (an agent
     // just wrote it) appears in front of the user.
-    val pose = if (widgetPlaced && head != null) widgetSpotInFront(head, file.name) else Pose(Vector3(0.4f, 0.9f, 0.6f))
+    val pose =
+        when {
+          galleryShown && head != null -> widgetSpotBesideGallery(head, file.name)
+          widgetPlaced && head != null -> widgetSpotInFront(head, file.name)
+          else -> Pose(Vector3(0.4f, 0.9f, 0.6f))
+        }
     spawnWidget(file, pose)
   }
 
@@ -357,6 +416,21 @@ class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener, ControlP
     } else {
       widgetViews[file.name]?.reload()
     }
+  }
+
+  /** To the right of the open gallery, nearer the user, stepping down past any widget already there. */
+  private fun widgetSpotBesideGallery(head: Pose, name: String): Pose {
+    val g = gallery?.getComponent<Transform>()?.transform ?: return widgetSpotInFront(head, name)
+    val (w, h) = widgetSize(name)
+    val toGallery = (g.t - head.t).setY(0f).normalize()
+    val right = Placement.right(toGallery)
+    var position = g.t + right * (GALLERY_WIDTH_M / 2 + w / 2 + WIDGET_GAP_M) - toGallery * 0.2f + Vector3(0f, GALLERY_HEIGHT_M / 2 - h / 2, 0f)
+    repeat(6) {
+      val taken = widgets.filterKeys { it != name }.values.any { (it.getComponent<Transform>().transform.t - position).length() < maxOf(w, h) * 0.7f }
+      if (!taken) return Placement.facing(head, position)
+      position += Vector3(0f, -(h + WIDGET_GAP_M), 0f)
+    }
+    return Placement.facing(head, position)
   }
 
   /** In front of the user, below eye level, stepping right past any widget already there. */
@@ -449,10 +523,7 @@ class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener, ControlP
   }
 
   override fun removeWidget(file: File) {
-    val aside = File(File(file.parentFile, ".removed"), file.name)
-    aside.parentFile?.mkdirs()
-    aside.delete()
-    if (!file.renameTo(aside)) Log.w(TAG, "couldn't move $file aside")
+    OwlWidgets.remove(file)
   }
 
   override fun setTheme(name: String) = Themes.set(this, name)
@@ -503,6 +574,8 @@ class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener, ControlP
     const val TERMINAL_HEIGHT_M = 0.85f
     const val TERMINAL_DP_PER_METER = 750f
     const val PANEL_GAP_M = 0.08f
+    const val GALLERY_WIDTH_M = 1.15f
+    const val GALLERY_HEIGHT_M = 0.75f
     const val CONTROL_WIDTH_M = 0.5f
     const val CONTROL_HEIGHT_M = 0.46f
     private val HIDDEN = Pose(Vector3(0f, -50f, 0f))
