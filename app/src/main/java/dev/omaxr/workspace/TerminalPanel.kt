@@ -23,7 +23,7 @@ import com.termux.view.TerminalViewClient
 
 /**
  * The terminal panel: a status line with actions, the terminal, a row of keys the Quest's on-screen
- * keyboard lacks (Esc, Tab, Ctrl, arrows), and a prompt bar: speak or type a prompt and send it to
+ * keyboard lacks or hides (Esc, Tab, Ctrl, arrows, Enter), and a prompt bar: speak or type a prompt and send it to
  * Claude Code running in the terminal. Plain Android Views, so the Spatial SDK can render it as a
  * panel in the room.
  */
@@ -94,6 +94,7 @@ class TerminalPanel(context: Context) : LinearLayout(context), TerminalViewClien
     key("↓") { send(KeyEvent.KEYCODE_DPAD_DOWN) }
     key("↑") { send(KeyEvent.KEYCODE_DPAD_UP) }
     key("→") { send(KeyEvent.KEYCODE_DPAD_RIGHT) }
+    key("Enter") { send(KeyEvent.KEYCODE_ENTER) }
     key("⌨") { showKeyboard() }
     addView(keys)
 
@@ -239,7 +240,10 @@ class TerminalPanel(context: Context) : LinearLayout(context), TerminalViewClien
     b.setTextColor(if (accent) Color.rgb(10, 20, 30) else KEY_TEXT)
     b.background = rounded(if (accent) ACCENT else KEY_BACKGROUND)
     b.stateListAnimator = null
-    b.setPadding(dp(14), dp(6), dp(14), dp(6))
+    b.isSingleLine = true
+    b.minWidth = 0
+    b.minimumWidth = 0
+    b.setPadding(dp(8), dp(6), dp(8), dp(6))
     (b.layoutParams as? MarginLayoutParams)?.setMargins(dp(3), dp(3), dp(3), dp(3))
   }
 
