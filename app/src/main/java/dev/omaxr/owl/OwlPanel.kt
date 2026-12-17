@@ -218,6 +218,32 @@ class OwlPanel(context: Context, private val services: OmaxrServices, val file: 
           }
         }
       }
+      CloseButton(Modifier.align(androidx.compose.ui.Alignment.TopEnd))
+    }
+  }
+
+  private var closeArmed by mutableStateOf(false)
+
+  /** ✕ in the corner: a first tap asks, a second within 3 s removes the widget (to .removed/). */
+  @Composable
+  private fun CloseButton(modifier: Modifier) {
+    androidx.compose.runtime.LaunchedEffect(closeArmed) {
+      if (closeArmed) {
+        kotlinx.coroutines.delay(3000)
+        closeArmed = false
+      }
+    }
+    Box(
+        modifier.padding(4.dp)
+            .clip(RoundedCornerShape(50))
+            .background(if (closeArmed) Palette.red else Palette.surface.copy(alpha = 0.75f))
+            .clickable { if (closeArmed) OwlWidgets.remove(file) else closeArmed = true }
+            .padding(horizontal = 10.dp, vertical = 6.dp),
+    ) {
+      BasicText(
+          if (closeArmed) "Remove?" else "✕",
+          style = TextStyle(color = if (closeArmed) Palette.background else Palette.muted, fontSize = 13.sp),
+      )
     }
   }
 

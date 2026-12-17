@@ -36,6 +36,9 @@ class TerminalPanel(context: Context, private val tabs: Workspace.Tabs) : Linear
   private val statusRow = LinearLayout(context)
   private val tabStrip = LinearLayout(context)
   private var closeArmed = 0
+  /** The panel's ✕: a first tap arms it, a second within 3 s closes every tab. */
+  private val closePanel = Button(context)
+  private var panelArmed = false
   private var tabsShown = ""
   private val linkBar = LinearLayout(context)
   private val linkText = TextView(context)
@@ -82,6 +85,11 @@ class TerminalPanel(context: Context, private val tabs: Workspace.Tabs) : Linear
     header.addView(tabScroll, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
     header.addView(smallButton("+") { openPalette("new") }, headerParams())
     header.addView(smallButton("⧉") { Workspace.newPanel(tabs) }, headerParams())
+    closePanel.text = "✕"
+    styleButton(closePanel)
+    closePanel.contentDescription = "Close this panel"
+    closePanel.setOnClickListener { onClosePanel() }
+    header.addView(closePanel, headerParams())
     addView(header)
 
     statusRow.orientation = HORIZONTAL
@@ -368,6 +376,25 @@ class TerminalPanel(context: Context, private val tabs: Workspace.Tabs) : Linear
     closeArmed = t
     renderTabs()
     postDelayed({ if (closeArmed == t) { closeArmed = 0; renderTabs() } }, 3000)
+  }
+
+  private fun onClosePanel() {
+    if (panelArmed) {
+      Workspace.closePanel(tabs)
+      return
+    }
+    panelArmed = true
+    val n = tabs.terminals.size
+    closePanel.text = if (n == 1) "Close?" else "Close $n tabs?"
+    closePanel.background = rounded(Look.danger)
+    closePanel.setTextColor(Look.onAccent)
+    postDelayed({
+      if (panelArmed) {
+        panelArmed = false
+        closePanel.text = "✕"
+        styleButton(closePanel)
+      }
+    }, 3000)
   }
 
   private fun smallButton(label: String, onClick: () -> Unit) =

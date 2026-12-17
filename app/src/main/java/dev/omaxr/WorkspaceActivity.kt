@@ -29,6 +29,7 @@ import com.meta.spatial.toolkit.UIPanelSettings
 import com.meta.spatial.toolkit.ViewPanelRegistration
 import com.meta.spatial.toolkit.createPanelEntity
 import com.meta.spatial.vr.VRFeature
+import dev.omaxr.room.Arc
 import dev.omaxr.room.MenuButton
 import dev.omaxr.room.Placement
 import dev.omaxr.room.UntilDone
@@ -144,13 +145,12 @@ class WorkspaceActivity :
     if (!terminalPlaced && terminals.isEmpty() && !controlShown) showControlPanel(head)
     if (!terminalPlaced && terminals.isNotEmpty()) {
       Log.i(TAG, "placing ${terminals.size} terminal panel(s) in front of the head at ${head.t}")
-      // A comfortable reading distance at eye level, so it clears the desk widget below and right;
-      // any other panels in a row to its right, each turned to face the user.
-      var previous: Pose? = null
-      for (entity in terminals.values) {
-        val pose = previous?.let { beside(it, head) } ?: Placement.facing(head, head.t + forward * 1.0f)
-        entity.setComponent(Transform(pose))
-        previous = pose
+      // Side by side on an arc around the head, centred on where the user looks: each the same
+      // reading distance away, a little below eye level and turned to face them.
+      val entities = terminals.values.toList()
+      val yaws = Arc.row(entities.map { widthOf(it, TERMINAL_WIDTH_M) }, Arc.TERMINAL_DISTANCE_M)
+      for ((entity, yaw) in entities.zip(yaws)) {
+        entity.setComponent(Transform(Arc.pose(head, forward, Arc.TERMINAL_DISTANCE_M, yaw, Arc.WORK_DROP_DEG)))
       }
       terminalPlaced = true
     }
@@ -290,8 +290,8 @@ class WorkspaceActivity :
     val head = Placement.head(systemManager) ?: return
     closeControlPanel()
     val g = gallery ?: return
-    val forward = Placement.forward(head)
-    g.setComponent(Transform(Placement.facing(head, head.t + forward * 0.95f + Vector3(0f, -0.08f, 0f))))
+    // Nearer than the terminals so it's in front of them, still past 1 m, and under 50° wide.
+    g.setComponent(Transform(Arc.pose(head, Placement.forward(head), GALLERY_DISTANCE_M, 0f, 6f)))
     g.setComponent(Visible(true))
     galleryShown = true
   }
@@ -338,22 +338,49 @@ class WorkspaceActivity :
             viewId,
             Transform(pose),
             Grabbable(),
-            resizable(min = Vector2(0.5f, 0.35f), max = Vector2(2.6f, 1.7f)),
+            resizable(min = Vector2(0.5f, 0.35f), max = Vector2(2.0f, 1.4f)),
         )
   }
 
+  /**
+   * A new panel goes beside the one it came from, on the same arc, at its end (to the right), or its
+   * start when the right is full; one from the control panel goes straight ahead, or the nearest free
+   * place on the arc. Like the Layout SDK's anchored windows, without hard-coded world distances.
+   */
   override fun added(panel: Workspace.Tabs, from: Workspace.Tabs?) {
-    val source = from?.let { terminals[it.id] }?.getComponent<Transform>()?.transform
     val head = Placement.head(systemManager)
-    val pose =
-        when {
-          source != null && head != null -> beside(source, head)
-          source != null -> Pose(source.t + source.q * Vector3(TERMINAL_WIDTH_M + PANEL_GAP_M, 0f, 0f), source.q)
-          head != null -> freeSpot(Placement.facing(head, head.t + Placement.forward(head) * 1.0f), head)
-          else -> Pose(Vector3(0f, 1.25f, 1.1f))
-        }
-    spawnTerminal(panel, pose)
+    if (head == null) {
+      spawnTerminal(panel, Pose(Vector3(0f, 1.25f, 1.1f)))
+      return
+    }
+    spawnTerminal(panel, terminalSpot(head, from?.let { terminals[it.id] }, except = null))
   }
+
+  /** A free place on the terminal arc, beside [anchor] when there is one. */
+  private fun terminalSpot(head: Pose, anchor: Entity?, except: Entity?): Pose {
+    val forward = Placement.forward(head)
+    val d = Arc.TERMINAL_DISTANCE_M
+    val start =
+        anchor?.let {
+          val yaw = Arc.yawOf(head, forward, it.getComponent<Transform>().transform.t)
+          yaw + (Arc.span(widthOf(it, TERMINAL_WIDTH_M), d) + Arc.span(TERMINAL_WIDTH_M, d)) / 2
+        } ?: 0f
+    val taken =
+        terminals.values.filter { it != except }.mapNotNull { e ->
+          val t = e.getComponent<Transform>().transform.t
+          // Only panels at about the same height and distance share the arc.
+          if (kotlin.math.abs(t.y - head.t.y) > 0.6f || ((t - head.t).setY(0f).length() - d) > 0.8f) null
+          else Arc.Taken(Arc.yawOf(head, forward, t), widthOf(e, TERMINAL_WIDTH_M))
+        }
+    val yaw = Arc.freeYaw(start, TERMINAL_WIDTH_M, d, taken)
+    return Arc.pose(head, forward, d, yaw, Arc.WORK_DROP_DEG)
+  }
+
+  /** A panel's width now, after any resizing by its corners. */
+  private fun widthOf(e: Entity, fallback: Float): Float =
+      e.tryGetComponent<com.meta.spatial.isdk.IsdkPanelDimensions>()?.dimensions?.x?.takeIf { it > 0.05f }
+          ?: e.tryGetComponent<com.meta.spatial.toolkit.PanelDimensions>()?.dimensions?.x?.takeIf { it > 0.05f }
+          ?: fallback
 
   /** A widget's first size: its `size: 3x4` in cells of [CELL_M], 3x3 without one. */
   private fun widgetSize(name: String): Pair<Float, Float> {
@@ -433,18 +460,17 @@ class WorkspaceActivity :
     return Placement.facing(head, position)
   }
 
-  /** In front of the user, below eye level, stepping right past any widget already there. */
+  /** In front of the user at 0.9 m, where the eyes rest, stepping aside past any widget already there. */
   private fun widgetSpotInFront(head: Pose, name: String): Pose {
     val forward = Placement.forward(head)
-    val right = Placement.right(forward)
     val (w, _) = widgetSize(name)
-    var position = head.t + forward * 0.55f + Vector3(0f, -0.25f, 0f)
-    repeat(8) {
-      val taken = widgets.filterKeys { it != name }.values.any { (it.getComponent<Transform>().transform.t - position).length() < w * 0.8f }
-      if (!taken) return Placement.facing(head, position, tilt = true)
-      position += right * (w + WIDGET_GAP_M)
-    }
-    return Placement.facing(head, position, tilt = true)
+    val d = WIDGET_DISTANCE_M
+    val taken =
+        widgets.filterKeys { it != name }.values.mapNotNull { e ->
+          val t = e.getComponent<Transform>().transform.t
+          if (kotlin.math.abs((t - head.t).setY(0f).length() - d) > 0.3f) null else Arc.Taken(Arc.yawOf(head, forward, t), widthOf(e, w))
+        }
+    return Arc.pose(head, forward, d, Arc.freeYaw(0f, w, d, taken), 18f)
   }
 
   /**
@@ -478,12 +504,14 @@ class WorkspaceActivity :
     if (controlShown) closeControlPanel() else showControlPanel()
   }
 
-  /** In front of the user, a little below eye level and nearer than the terminals, tilted to face them. */
+  /**
+   * In front of the user, nearer than the terminals so it's on top, within reach of a finger but past
+   * the 0.5 m where eyes strain, and where the eyes rest, 15° down.
+   */
   private fun showControlPanel(at: Pose? = Placement.head(systemManager)) {
     val c = control ?: return
     val head = at ?: return
-    val forward = Placement.forward(head)
-    c.setComponent(Transform(Placement.facing(head, head.t + forward * 0.65f + Vector3(0f, -0.12f, 0f), tilt = true)))
+    c.setComponent(Transform(Arc.pose(head, Placement.forward(head), CONTROL_DISTANCE_M, 0f, 15f)))
     c.setComponent(Visible(true))
     controlShown = true
   }
@@ -506,14 +534,8 @@ class WorkspaceActivity :
     val head = Placement.head(systemManager) ?: return
     closeControlPanel()
     val entity = terminals[panel.id] ?: return
-    // Step aside from the others, so it doesn't land inside one already there.
-    val others = terminals.filterKeys { it != panel.id }.values
-    var pose = Placement.facing(head, head.t + Placement.forward(head) * 1.0f)
-    repeat(6) {
-      if (others.none { (it.getComponent<Transform>().transform.t - pose.t).length() < TERMINAL_WIDTH_M * 0.8f }) return@repeat
-      pose = beside(pose, head)
-    }
-    entity.setComponent(Transform(pose))
+    // Straight ahead, or the nearest place on the arc that no other panel takes.
+    entity.setComponent(Transform(terminalSpot(head, anchor = null, except = entity)))
   }
 
   override fun bringWidgetHere(file: File) {
@@ -541,27 +563,6 @@ class WorkspaceActivity :
     placement.reset()
   }
 
-  /** [pose], or the first place to its right (as seen from [head]) that no terminal panel already takes. */
-  private fun freeSpot(pose: Pose, head: Pose): Pose {
-    var p = pose
-    repeat(6) {
-      val taken = terminals.values.any { e ->
-        (e.getComponent<Transform>().transform.t - p.t).length() < TERMINAL_WIDTH_M * 0.8f
-      }
-      if (!taken) return p
-      p = beside(p, head)
-    }
-    return p
-  }
-
-  /** To the user's right of a panel at [pose], as seen from [head], turned to face them. */
-  private fun beside(pose: Pose, head: Pose): Pose {
-    val toPanel = (pose.t - head.t).setY(0f)
-    val forward = if (toPanel.length() < 1e-3f) Placement.forward(head) else toPanel.normalize()
-    val position = pose.t + Placement.right(forward) * (TERMINAL_WIDTH_M + PANEL_GAP_M)
-    return Placement.facing(head, position)
-  }
-
   /** Corner handles that resize a panel; Relayout lays its views out again rather than stretching them. */
   private fun resizable(min: Vector2, max: Vector2) =
       IsdkPanelResize(resizeMode = ResizeMode.Relayout, minDimensions = min, maxDimensions = max)
@@ -570,12 +571,15 @@ class WorkspaceActivity :
     private const val TAG = "omaxr"
     private const val USE_SCENE = "com.oculus.permission.USE_SCENE"
     private const val REQUEST_SCENE = 2
-    const val TERMINAL_WIDTH_M = 1.2f
-    const val TERMINAL_HEIGHT_M = 0.85f
+    /** 49° of view at [Arc.TERMINAL_DISTANCE_M]: under the 50° a single panel should take. */
+    const val TERMINAL_WIDTH_M = 1.1f
+    const val TERMINAL_HEIGHT_M = 0.78f
     const val TERMINAL_DP_PER_METER = 750f
-    const val PANEL_GAP_M = 0.08f
-    const val GALLERY_WIDTH_M = 1.15f
-    const val GALLERY_HEIGHT_M = 0.75f
+    const val GALLERY_WIDTH_M = 1.0f
+    const val GALLERY_HEIGHT_M = 0.68f
+    const val GALLERY_DISTANCE_M = 1.05f
+    const val CONTROL_DISTANCE_M = 0.8f
+    const val WIDGET_DISTANCE_M = 0.9f
     const val CONTROL_WIDTH_M = 0.5f
     const val CONTROL_HEIGHT_M = 0.46f
     private val HIDDEN = Pose(Vector3(0f, -50f, 0f))
