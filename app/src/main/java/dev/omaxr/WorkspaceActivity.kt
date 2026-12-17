@@ -109,8 +109,8 @@ class WorkspaceActivity : AppSystemActivity() {
     val right = Placement.right(forward)
     terminal?.takeIf { !terminalPlaced }?.let {
       Log.i(TAG, "placing the terminal in front of the head at ${head.t}")
-      // A comfortable reading distance, a little below eye level.
-      it.setComponent(Transform(Placement.facing(head, head.t + forward * 1.0f + Vector3(0f, -0.12f, 0f))))
+      // A comfortable reading distance at eye level, so it clears the desk widget below and right.
+      it.setComponent(Transform(Placement.facing(head, head.t + forward * 1.0f)))
       terminalPlaced = true
     }
     if (widgetPlaced) return true
@@ -118,7 +118,7 @@ class WorkspaceActivity : AppSystemActivity() {
     val result = scan
     if (result == null && !scanDenied) return false
     // Front right of where the user sits, out of the way of a laptop or keyboard in the middle.
-    val target = head.t + forward * 0.45f + right * 0.35f
+    val target = head.t + forward * 0.45f + right * 0.42f
     val table = if (result == MRUKLoadDeviceResult.SUCCESS) Placement.nearestTable(mruk, head) else null
     val note: String?
     val position =
@@ -135,7 +135,7 @@ class WorkspaceActivity : AppSystemActivity() {
               }
           head.t + forward * 0.6f + right * 0.3f + Vector3(0f, -0.35f, 0f)
         }
-    w.setComponent(Transform(Placement.facing(head, position)))
+    w.setComponent(Transform(Placement.facing(head, position, tilt = true)))
     deskView?.setNote(note)
     widgetPlaced = true
     Log.i(TAG, "desk widget placed ${if (table != null) "on the table" else "in the air: $note"} at $position")
@@ -188,7 +188,9 @@ class WorkspaceActivity : AppSystemActivity() {
               {
                 UIPanelSettings(
                     shape = QuadShapeOptions(width = WIDGET_WIDTH_M, height = WIDGET_HEIGHT_M),
-                    display = DpPerMeterDisplayOptions(),
+                    // Twice the default density: seen from arm's length on a desk, text can be
+                    // physically smaller than on the terminal a metre away.
+                    display = DpPerMeterDisplayOptions(dpPerMeter = WIDGET_DP_PER_METER),
                 )
               },
           ),
@@ -225,5 +227,6 @@ class WorkspaceActivity : AppSystemActivity() {
     const val TERMINAL_HEIGHT_M = 0.85f
     const val WIDGET_WIDTH_M = 0.32f
     const val WIDGET_HEIGHT_M = 0.26f
+    const val WIDGET_DP_PER_METER = 1000f
   }
 }

@@ -38,7 +38,8 @@ object Widgets {
   fun ensureDefaults(context: Context) {
     val f = file(context)
     f.parentFile?.mkdirs()
-    if (!f.exists()) f.writeText(DEFAULT)
+    // Replace the first default, whose Claude check matched the terminal's own command line.
+    if (!f.exists() || f.readText().contains("pgrep -f '[c]laude'")) f.writeText(DEFAULT)
     File(f.parentFile, "README.md").writeText(README)
     // Claude Code reads CLAUDE.md in its working folder: point it at the widget format.
     if (Workspace.phase == Workspace.Phase.Ready) {
@@ -131,7 +132,7 @@ object Widgets {
           { "label": "", "value": "{time}", "big": true },
           { "label": "Date", "value": "{date}" },
           { "label": "Headset", "value": "{battery}" },
-          { "label": "Claude Code", "run": "pgrep -f '[c]laude' >/dev/null && echo running || echo not running" },
+          { "label": "Claude Code", "run": "pgrep -x claude >/dev/null && echo running || echo not running" },
           { "label": "Projects", "run": "ls -d ~/*/ 2>/dev/null | wc -l" }
         ]
       }

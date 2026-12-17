@@ -34,9 +34,12 @@ object Placement {
   /** To the user's right, on the floor. */
   fun right(forward: Vector3): Vector3 = Vector3(forward.z, 0f, -forward.x)
 
-  /** A pose at [position] turned to face the user. */
-  fun facing(head: Pose, position: Vector3): Pose {
-    val look = (position - head.t).setY(0f)
+  /**
+   * A pose at [position] turned to face the user. Upright unless [tilt], which also leans it back to
+   * face their eyes: for a panel well below eye level, like one on a desk.
+   */
+  fun facing(head: Pose, position: Vector3, tilt: Boolean = false): Pose {
+    val look = if (tilt) position - head.t else (position - head.t).setY(0f)
     return Pose(position, Quaternion.lookRotation(if (look.length() < 1e-3f) forward(head) else look.normalize()))
   }
 
