@@ -15,6 +15,7 @@ import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
 import android.widget.EditText
+import android.widget.HorizontalScrollView
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.termux.terminal.TerminalSession
@@ -22,14 +23,18 @@ import com.termux.view.TerminalView
 import com.termux.view.TerminalViewClient
 
 /**
- * The terminal panel: a status line with actions, the terminal, a row of keys the Quest's on-screen
+ * A terminal panel: a tab bar (each tab its own shell; + adds one, ⧉ opens a new panel, ↗ moves the
+ * tab to a panel of its own, × closes it), a status line while something needs saying, the terminal, a row of keys the Quest's on-screen
  * keyboard lacks or hides (Esc, Tab, Ctrl, arrows, Enter, text size), and a prompt bar: speak or type a prompt and send it to
  * Claude Code running in the terminal. Plain Android Views, so the Spatial SDK can render it as a
  * panel in the room.
  */
-class TerminalPanel(context: Context) : LinearLayout(context), TerminalViewClient {
+class TerminalPanel(context: Context, private val tabs: Workspace.Tabs) : LinearLayout(context), TerminalViewClient {
   private val terminal = TerminalView(context, null)
   private val status = TextView(context)
+  private val statusRow = LinearLayout(context)
+  private val tabStrip = LinearLayout(context)
+  private var closeArmed = 0
   private val action = Button(context)
   private var ctrl = false
   private val ctrlKey = Button(context)
@@ -60,13 +65,26 @@ class TerminalPanel(context: Context) : LinearLayout(context), TerminalViewClien
       orientation = HORIZONTAL
       gravity = Gravity.CENTER_VERTICAL
     }
+    tabStrip.orientation = HORIZONTAL
+    tabStrip.gravity = Gravity.CENTER_VERTICAL
+    val tabScroll = HorizontalScrollView(context).apply {
+      isHorizontalScrollBarEnabled = false
+      addView(tabStrip)
+    }
+    header.addView(tabScroll, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+    header.addView(smallButton("+") { Workspace.newTab(tabs) }, headerParams())
+    header.addView(smallButton("⧉") { Workspace.newPanel(tabs) }, headerParams())
+    addView(header)
+
+    statusRow.orientation = HORIZONTAL
+    statusRow.gravity = Gravity.CENTER_VERTICAL
     status.setTextColor(Color.rgb(200, 210, 230))
-    status.textSize = 16f
-    header.addView(status, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+    status.textSize = 15f
+    statusRow.addView(status, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
     styleButton(action, accent = true)
     action.setOnClickListener { onAction() }
-    header.addView(action)
-    addView(header)
+    statusRow.addView(action)
+    addView(statusRow, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
 
     terminal.setTerminalViewClient(this)
     terminal.setTextSize(sp(fontSp))
@@ -113,11 +131,11 @@ class TerminalPanel(context: Context) : LinearLayout(context), TerminalViewClien
         }
     claude.text = "Claude"
     styleButton(claude)
-    claude.setOnClickListener { Workspace.startClaude(); terminal.requestFocus() }
+    claude.setOnClickListener { Workspace.startClaude(tabs.selected); terminal.requestFocus() }
     bar.addView(claude, barParams())
     exit.text = "Exit"
     styleButton(exit)
-    exit.setOnClickListener { Workspace.exitClaude(); terminal.requestFocus() }
+    exit.setOnClickListener { Workspace.exitClaude(tabs.selected); terminal.requestFocus() }
     bar.addView(exit, barParams())
     mic.text = MIC
     styleButton(mic)
@@ -148,7 +166,7 @@ class TerminalPanel(context: Context) : LinearLayout(context), TerminalViewClien
     super.onAttachedToWindow()
     Workspace.stateListeners += onState
     Workspace.screenListeners += onScreen
-    Workspace.listenRequest = { onMic() }
+    claimVoice()
     attach()
     refresh()
   }
@@ -156,26 +174,48 @@ class TerminalPanel(context: Context) : LinearLayout(context), TerminalViewClien
   override fun onDetachedFromWindow() {
     Workspace.stateListeners -= onState
     Workspace.screenListeners -= onScreen
-    if (Workspace.listenRequest != null) Workspace.listenRequest = null
+    if (Workspace.listenRequest == listen) Workspace.listenRequest = null
     voice.destroy()
     super.onDetachedFromWindow()
   }
 
+  private val listen = { onMic() }
+
+  /** Voice requests over adb go to the panel last touched. */
+  private fun claimVoice() {
+    Workspace.listenRequest = listen
+  }
+
+  override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+    if (e.actionMasked == MotionEvent.ACTION_DOWN) {
+      Workspace.active = tabs.selected
+      claimVoice()
+    }
+    return false
+  }
+
   private fun attach() {
-    val session = Workspace.sessionOrStart()
+    if (tabs.terminals.isEmpty()) return // closing: the activity is about to remove this panel
+    val session = Workspace.session(tabs.selected)
     if (terminal.currentSession != session) terminal.attachSession(session)
     terminal.requestFocus()
   }
 
   private fun refresh() {
-    status.text = Workspace.status
+    if (tabs.terminals.isEmpty()) return
     attach()
+    renderTabs()
+    val exited = Workspace.sessionIfStarted(tabs.selected)?.isRunning == false
     when {
-      Workspace.session?.isRunning == false -> action.show("Restart")
+      exited -> action.show("Restart")
       Workspace.phase == Workspace.Phase.NotInstalled && Workspace.proot.available -> action.show("Install Arch Linux")
       Workspace.phase == Workspace.Phase.Failed -> action.show("Retry install")
       else -> action.visibility = GONE
     }
+    // Once Linux is ready the status line only takes room when there is something to say.
+    val quiet = Workspace.phase == Workspace.Phase.Ready && !exited
+    status.text = if (exited) "Shell exited" else Workspace.status
+    statusRow.visibility = if (quiet) GONE else VISIBLE
     val ready = if (Workspace.phase == Workspace.Phase.Ready) VISIBLE else GONE
     claude.visibility = ready
     exit.visibility = ready
@@ -206,7 +246,7 @@ class TerminalPanel(context: Context) : LinearLayout(context), TerminalViewClien
     val text = prompt.text.toString().trim()
     if (text.isEmpty()) return
     if (voice.listening) voice.stop()
-    Workspace.sendPrompt(text)
+    Workspace.sendPrompt(tabs.selected, text)
     prompt.setText("")
     terminal.requestFocus()
   }
@@ -223,9 +263,51 @@ class TerminalPanel(context: Context) : LinearLayout(context), TerminalViewClien
     visibility = VISIBLE
   }
 
+  private fun renderTabs() {
+    tabStrip.removeAllViews()
+    for (t in tabs.terminals) {
+      val selected = t == tabs.selected
+      val tab = smallButton(Workspace.title(t)) { Workspace.selectTab(tabs, t) }
+      tab.setTextColor(if (selected) Color.WHITE else Color.rgb(150, 156, 172))
+      tab.background = rounded(if (selected) Color.rgb(64, 70, 92) else Color.rgb(30, 32, 42))
+      tabStrip.addView(tab, headerParams())
+      if (!selected) continue
+      if (tabs.terminals.size > 1) tabStrip.addView(smallButton("↗") { Workspace.popOut(tabs, t) }, headerParams())
+      val armed = closeArmed == t
+      val close = smallButton(if (armed) "Close?" else "×") { onClose(t) }
+      if (armed) close.background = rounded(Color.rgb(200, 60, 70))
+      tabStrip.addView(close, headerParams())
+    }
+  }
+
+  /** The first tap arms, the second (within a few seconds) closes: closing ends the tab's shell. */
+  private fun onClose(t: Int) {
+    if (closeArmed == t) {
+      closeArmed = 0
+      Workspace.closeTab(tabs, t)
+      return
+    }
+    closeArmed = t
+    renderTabs()
+    postDelayed({ if (closeArmed == t) { closeArmed = 0; renderTabs() } }, 3000)
+  }
+
+  private fun smallButton(label: String, onClick: () -> Unit) =
+      Button(context).apply {
+        text = label
+        styleButton(this)
+        setOnClickListener {
+          Workspace.active = tabs.selected
+          onClick()
+        }
+      }
+
+  private fun headerParams() =
+      LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply { setMargins(dp(3), 0, dp(3), 0) }
+
   private fun onAction() {
     when {
-      Workspace.session?.isRunning == false -> Workspace.restartSession()
+      Workspace.sessionIfStarted(tabs.selected)?.isRunning == false -> Workspace.restartSession(tabs.selected)
       Workspace.phase == Workspace.Phase.NotInstalled || Workspace.phase == Workspace.Phase.Failed -> Workspace.installLinux()
     }
     refresh()

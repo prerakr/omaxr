@@ -4,6 +4,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.util.Log
 import android.os.Bundle
+import android.view.View
 import com.meta.spatial.core.Entity
 import com.meta.spatial.core.Pose
 import com.meta.spatial.core.Quaternion
@@ -37,9 +38,10 @@ import dev.omaxr.workspace.Workspace
  * panel's edge to move it, or a corner to resize it: the panel lays itself out again at the new size,
  * so a bigger terminal shows more lines and a smaller widget stays readable.
  */
-class WorkspaceActivity : AppSystemActivity() {
+class WorkspaceActivity : AppSystemActivity(), Workspace.PanelListener {
   private lateinit var mruk: MRUKFeature
-  private var terminal: Entity? = null
+  /** Each terminal panel's entity, by [Workspace.Tabs.id]. */
+  private val terminals = LinkedHashMap<Int, Entity>()
   private var widget: Entity? = null
   private var deskView: DeskWidget? = null
   private val placement = UntilDone { place() }
@@ -111,10 +113,16 @@ class WorkspaceActivity : AppSystemActivity() {
     }
     val forward = Placement.forward(head)
     val right = Placement.right(forward)
-    terminal?.takeIf { !terminalPlaced }?.let {
-      Log.i(TAG, "placing the terminal in front of the head at ${head.t}")
-      // A comfortable reading distance at eye level, so it clears the desk widget below and right.
-      it.setComponent(Transform(Placement.facing(head, head.t + forward * 1.0f)))
+    if (!terminalPlaced && terminals.isNotEmpty()) {
+      Log.i(TAG, "placing ${terminals.size} terminal panel(s) in front of the head at ${head.t}")
+      // A comfortable reading distance at eye level, so it clears the desk widget below and right;
+      // any other panels in a row to its right, each turned to face the user.
+      var previous: Pose? = null
+      for (entity in terminals.values) {
+        val pose = previous?.let { beside(it, head) } ?: Placement.facing(head, head.t + forward * 1.0f)
+        entity.setComponent(Transform(pose))
+        previous = pose
+      }
       terminalPlaced = true
     }
     if (widgetPlaced) return true
@@ -156,13 +164,17 @@ class WorkspaceActivity : AppSystemActivity() {
    * reach panels in an immersive scene. `am start -n dev.omaxr/.WorkspaceActivity --ez install true`
    * starts the Arch Linux install; `--es type 'uname -a\n'` types into the terminal (\n is Enter);
    * `--es prompt '...'` sends a prompt as the prompt bar does; `--ez listen true` taps the mic;
-   * `--ez place true` places the panels again around where the headset is now.
+   * `--ez place true` places the panels again around where the headset is now; `--ez tab true` and
+   * `--ez panel true` open a tab or a panel next to the terminal last used.
    */
   private fun handleDebugIntent(intent: Intent?) {
     if (!BuildConfig.DEBUG || intent == null) return
     if (intent.getBooleanExtra("install", false)) Workspace.installLinux()
-    if (intent.getBooleanExtra("restart", false)) Workspace.restartSession()
-    intent.getStringExtra("prompt")?.let { Workspace.sendPrompt(it) }
+    if (intent.getBooleanExtra("restart", false)) Workspace.restartSession(Workspace.active)
+    intent.getStringExtra("prompt")?.let { Workspace.sendPrompt(Workspace.active, it) }
+    val panelOfActive = Workspace.panels.firstOrNull { Workspace.active in it.terminals }
+    if (intent.getBooleanExtra("tab", false)) panelOfActive?.let { Workspace.newTab(it) }
+    if (intent.getBooleanExtra("panel", false)) Workspace.newPanel(panelOfActive)
     if (intent.getBooleanExtra("listen", false)) Workspace.listenRequest?.invoke()
     if (intent.getBooleanExtra("place", false)) {
       terminalPlaced = false
@@ -170,23 +182,12 @@ class WorkspaceActivity : AppSystemActivity() {
       placement.reset()
     }
     intent.getStringExtra("type")?.let { text ->
-      Workspace.sessionOrStart().write(text.replace("\\n", "\r"))
+      Workspace.session(Workspace.active).write(text.replace("\\n", "\r"))
     }
   }
 
   override fun registerPanels(): List<PanelRegistration> =
       listOf(
-          ViewPanelRegistration(
-              R.id.terminal_panel,
-              { _, context -> TerminalPanel(context) },
-              {
-                UIPanelSettings(
-                    shape = QuadShapeOptions(width = TERMINAL_WIDTH_M, height = TERMINAL_HEIGHT_M),
-                    // Denser than the default 500 dp/m: more terminal lines in the same space.
-                    display = DpPerMeterDisplayOptions(dpPerMeter = TERMINAL_DP_PER_METER),
-                )
-              },
-          ),
           ViewPanelRegistration(
               R.id.desk_widget,
               { _, context -> DeskWidget(context).also { deskView = it } },
@@ -210,13 +211,9 @@ class WorkspaceActivity : AppSystemActivity() {
     if (hasScenePermission()) loadRoom()
 
     // Where they start until the headset reports a pose; then [place] moves them around the user.
-    terminal =
-        Entity.createPanelEntity(
-            R.id.terminal_panel,
-            Transform(Pose(Vector3(0f, 1.25f, 1.1f), Quaternion(-8f, 0f, 0f))),
-            Grabbable(),
-            resizable(min = Vector2(0.5f, 0.35f), max = Vector2(2.6f, 1.7f)),
-        )
+    Workspace.ensurePanel()
+    Workspace.panels.forEach { spawnTerminal(it, Pose(Vector3(0f, 1.25f, 1.1f), Quaternion(-8f, 0f, 0f))) }
+    Workspace.panelListeners += this
     widget =
         Entity.createPanelEntity(
             R.id.desk_widget,
@@ -224,6 +221,63 @@ class WorkspaceActivity : AppSystemActivity() {
             Grabbable(),
             resizable(min = Vector2(0.12f, 0.08f), max = Vector2(0.9f, 0.7f)),
         )
+  }
+
+  override fun onDestroy() {
+    Workspace.panelListeners -= this
+    super.onDestroy()
+  }
+
+  /**
+   * A terminal panel's entity. Panels come and go while the app runs, so each gets its own view id,
+   * registered then.
+   */
+  private fun spawnTerminal(tabs: Workspace.Tabs, pose: Pose) {
+    val viewId = View.generateViewId()
+    registerPanel(
+        ViewPanelRegistration(
+            viewId,
+            { _, context -> TerminalPanel(context, tabs) },
+            {
+              UIPanelSettings(
+                  shape = QuadShapeOptions(width = TERMINAL_WIDTH_M, height = TERMINAL_HEIGHT_M),
+                  // Denser than the default 500 dp/m: more terminal lines in the same space.
+                  display = DpPerMeterDisplayOptions(dpPerMeter = TERMINAL_DP_PER_METER),
+              )
+            },
+        ))
+    terminals[tabs.id] =
+        Entity.createPanelEntity(
+            viewId,
+            Transform(pose),
+            Grabbable(),
+            resizable(min = Vector2(0.5f, 0.35f), max = Vector2(2.6f, 1.7f)),
+        )
+  }
+
+  override fun added(panel: Workspace.Tabs, from: Workspace.Tabs?) {
+    val source = from?.let { terminals[it.id] }?.getComponent<Transform>()?.transform
+    val head = Placement.head(systemManager)
+    val pose =
+        when {
+          source != null && head != null -> beside(source, head)
+          source != null -> Pose(source.t + source.q * Vector3(TERMINAL_WIDTH_M + PANEL_GAP_M, 0f, 0f), source.q)
+          head != null -> Placement.facing(head, head.t + Placement.forward(head) * 1.0f)
+          else -> Pose(Vector3(0f, 1.25f, 1.1f))
+        }
+    spawnTerminal(panel, pose)
+  }
+
+  override fun removed(panel: Workspace.Tabs) {
+    terminals.remove(panel.id)?.destroy()
+  }
+
+  /** To the user's right of a panel at [pose], as seen from [head], turned to face them. */
+  private fun beside(pose: Pose, head: Pose): Pose {
+    val toPanel = (pose.t - head.t).setY(0f)
+    val forward = if (toPanel.length() < 1e-3f) Placement.forward(head) else toPanel.normalize()
+    val position = pose.t + Placement.right(forward) * (TERMINAL_WIDTH_M + PANEL_GAP_M)
+    return Placement.facing(head, position)
   }
 
   /** Corner handles that resize a panel; Relayout lays its views out again rather than stretching them. */
@@ -237,6 +291,7 @@ class WorkspaceActivity : AppSystemActivity() {
     const val TERMINAL_WIDTH_M = 1.2f
     const val TERMINAL_HEIGHT_M = 0.85f
     const val TERMINAL_DP_PER_METER = 750f
+    const val PANEL_GAP_M = 0.08f
     const val WIDGET_WIDTH_M = 0.32f
     const val WIDGET_HEIGHT_M = 0.26f
     const val WIDGET_DP_PER_METER = 1000f

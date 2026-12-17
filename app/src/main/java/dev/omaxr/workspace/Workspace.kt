@@ -14,9 +14,9 @@ import java.util.concurrent.CopyOnWriteArraySet
 import kotlin.concurrent.thread
 
 /**
- * Process-wide state: the Linux install and the terminal session. It outlives activities, so an agent
- * keeps running while the immersive activity pauses; [WorkspaceService] keeps the process in the
- * foreground for that.
+ * Process-wide state: the Linux install, the terminal panels and their tabs, and each tab's shell. It
+ * outlives activities, so agents keep running while the immersive activity pauses; [WorkspaceService]
+ * keeps the process in the foreground for that.
  */
 object Workspace : TerminalSessionClient {
   private const val TAG = "omaxr"
@@ -40,11 +40,32 @@ object Workspace : TerminalSessionClient {
   var status = ""
     private set
 
-  var session: TerminalSession? = null
-    private set
+  /** A terminal panel in the room: its tabs, each a terminal id, in order, and the one showing. */
+  class Tabs(val id: Int) {
+    val terminals = mutableListOf<Int>()
+    var selected = 0
+  }
 
-  /** Called on the main thread whenever [phase], [status] or the session changes. */
+  /** Every terminal panel, oldest first. Change it only through the functions below. */
+  val panels = mutableListOf<Tabs>()
+  private val sessions = HashMap<Int, TerminalSession>()
+  private var nextTerminal = 1
+  private var nextPanel = 1
+
+  /** The terminal last touched, where debug input and voice requests go. */
+  var active = 0
+
+  /** Called on the main thread whenever [phase], [status], a tab or a session changes. */
   val stateListeners = CopyOnWriteArraySet<() -> Unit>()
+
+  /** Called on the main thread when a panel is added (with the panel it came from) or removed. */
+  interface PanelListener {
+    fun added(panel: Tabs, from: Tabs?)
+
+    fun removed(panel: Tabs)
+  }
+
+  val panelListeners = CopyOnWriteArraySet<PanelListener>()
 
   /** Called on the main thread when the session's screen changes. */
   val screenListeners = CopyOnWriteArraySet<(TerminalSession) -> Unit>()
@@ -73,7 +94,7 @@ object Workspace : TerminalSessionClient {
         bootstrap.install { line -> update(line) }
         phase = Phase.Ready
         update("Arch Linux")
-        main.post { restartSession() }
+        main.post { sessions.keys.toList().forEach { restartSession(it) } }
       } catch (e: Throwable) {
         Log.e(TAG, "install failed", e)
         phase = Phase.Failed
@@ -81,6 +102,8 @@ object Workspace : TerminalSessionClient {
       }
     }
   }
+
+  private fun changed() = stateListeners.forEach { it() }
 
   private fun update(line: String) {
     status = line
@@ -91,42 +114,126 @@ object Workspace : TerminalSessionClient {
   var listenRequest: (() -> Unit)? = null
 
   /**
-   * Sends a prompt to whatever is in the foreground of the terminal: Claude Code when it is running,
+   * Sends a prompt to whatever is in the foreground of [terminal]: Claude Code when it is running,
    * otherwise the shell. A paste, so the agent takes multi-line text as one prompt, then Enter.
    * Call on the main thread.
    */
-  fun sendPrompt(text: String) {
-    val s = sessionOrStart()
+  fun sendPrompt(terminal: Int, text: String) {
+    val s = session(terminal)
     if (text.isNotEmpty()) s.emulator?.paste(text) ?: s.write(text)
     // Give the app a moment to take the paste before Enter, so Enter isn't read as part of it.
     main.postDelayed({ s.write("\r") }, 120)
   }
 
-  /** Starts Claude Code in the terminal. Needs Arch Linux and Claude Code installed. */
-  fun startClaude() {
-    sessionOrStart().write("claude\r")
+  /** Starts Claude Code in [terminal]. Needs Arch Linux and Claude Code installed. */
+  fun startClaude(terminal: Int) {
+    session(terminal).write("claude\r")
   }
 
   /**
    * Quits Claude Code with Ctrl+C presses: the first clears a half-typed prompt or stops a task, the
    * next two arm and confirm the exit. Any press that reaches the shell only cancels its empty line.
    */
-  fun exitClaude() {
-    val s = sessionOrStart()
+  fun exitClaude(terminal: Int) {
+    val s = session(terminal)
     for (i in 0 until 3) main.postDelayed({ s.write("\u0003") }, i * 250L)
   }
 
-  /** The session, started on first use. Call on the main thread. */
-  fun sessionOrStart(): TerminalSession = session ?: startSession()
+  /** [terminal]'s shell, started on first use. Call on the main thread. */
+  fun session(terminal: Int): TerminalSession = sessions[terminal] ?: startSession(terminal)
 
-  fun restartSession() {
-    session?.finishIfRunning()
-    session = null
-    startSession()
-    stateListeners.forEach { it() }
+  /** The shell if it has started; null otherwise. */
+  fun sessionIfStarted(terminal: Int): TerminalSession? = sessions[terminal]
+
+  /** A short tab label: the title the program set (a path for the shell), else "Terminal n". */
+  fun title(terminal: Int): String {
+    val t = sessions[terminal]?.title?.trim().orEmpty()
+    // Arch's bash titles the window user@host:path; the path is the part that tells tabs apart.
+    val label = Regex("^[^@\\s]+@[^:\\s]+:(.*)$").find(t)?.groupValues?.get(1)?.trim() ?: t
+    return if (label.isEmpty()) "Terminal $terminal" else if (label.length > 22) label.take(21) + "…" else label
   }
 
-  private fun startSession(): TerminalSession {
+  /** At least one panel, for the activity to show at start. */
+  fun ensurePanel() {
+    if (panels.isEmpty()) newPanel(null)
+  }
+
+  /** A new panel with one fresh tab, placed beside [from] by whoever listens. */
+  fun newPanel(from: Tabs?): Tabs {
+    val panel = Tabs(nextPanel++)
+    panels += panel
+    newTab(panel)
+    panelListeners.forEach { it.added(panel, from) }
+    return panel
+  }
+
+  fun closePanel(panel: Tabs) {
+    panel.terminals.forEach { sessions.remove(it)?.finishIfRunning() }
+    panel.terminals.clear()
+    panels.remove(panel)
+    panelListeners.forEach { it.removed(panel) }
+    changed()
+  }
+
+  /** Opens a new tab in [panel] and shows it. Its shell starts when the panel shows it. */
+  fun newTab(panel: Tabs): Int {
+    val terminal = nextTerminal++
+    panel.terminals += terminal
+    panel.selected = terminal
+    active = terminal
+    changed()
+    return terminal
+  }
+
+  fun selectTab(panel: Tabs, terminal: Int) {
+    if (terminal !in panel.terminals) return
+    panel.selected = terminal
+    active = terminal
+    changed()
+  }
+
+  /**
+   * Closes a tab and ends its shell. A panel left with no tabs closes too, unless it is the last
+   * one: that gets a fresh tab, so there is always a terminal to type in.
+   */
+  fun closeTab(panel: Tabs, terminal: Int) {
+    val index = panel.terminals.indexOf(terminal)
+    if (index < 0) return
+    sessions.remove(terminal)?.finishIfRunning()
+    panel.terminals.removeAt(index)
+    when {
+      panel.terminals.isNotEmpty() -> {
+        if (panel.selected == terminal) panel.selected = panel.terminals[minOf(index, panel.terminals.size - 1)]
+        active = panel.selected
+        changed()
+      }
+      panels.size > 1 -> closePanel(panel)
+      else -> newTab(panel)
+    }
+  }
+
+  /** Moves a tab out into a panel of its own, beside the one it was in. */
+  fun popOut(panel: Tabs, terminal: Int) {
+    if (panel.terminals.size < 2 || terminal !in panel.terminals) return
+    val index = panel.terminals.indexOf(terminal)
+    panel.terminals.removeAt(index)
+    if (panel.selected == terminal) panel.selected = panel.terminals[minOf(index, panel.terminals.size - 1)]
+    val alone = Tabs(nextPanel++)
+    alone.terminals += terminal
+    alone.selected = terminal
+    panels += alone
+    active = terminal
+    panelListeners.forEach { it.added(alone, panel) }
+    changed()
+  }
+
+  fun restartSession(terminal: Int) {
+    sessions.remove(terminal)?.finishIfRunning()
+    startSession(terminal)
+    changed()
+  }
+
+  private fun startSession(terminal: Int): TerminalSession {
     startService()
     val s =
         if (phase == Phase.Ready && proot.available) {
@@ -144,7 +251,7 @@ object Workspace : TerminalSessionClient {
               2000,
               this)
         }
-    session = s
+    sessions[terminal] = s
     return s
   }
 
@@ -157,10 +264,12 @@ object Workspace : TerminalSessionClient {
     screenListeners.forEach { it(changedSession) }
   }
 
-  override fun onTitleChanged(changedSession: TerminalSession) {}
+  override fun onTitleChanged(changedSession: TerminalSession) {
+    main.post { changed() }
+  }
 
   override fun onSessionFinished(finishedSession: TerminalSession) {
-    if (finishedSession == session) update("Shell exited · tap Restart")
+    main.post { changed() }
   }
 
   override fun onCopyTextToClipboard(session: TerminalSession, text: String?) {
