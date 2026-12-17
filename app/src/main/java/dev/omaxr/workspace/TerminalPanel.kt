@@ -36,6 +36,11 @@ class TerminalPanel(context: Context, private val tabs: Workspace.Tabs) : Linear
   private val tabStrip = LinearLayout(context)
   private var closeArmed = 0
   private var tabsShown = ""
+  private val linkBar = LinearLayout(context)
+  private val linkText = TextView(context)
+  private val linkCopy = Button(context)
+  private var link: String? = null
+  private val picker = LinePicker(context)
   private val action = Button(context)
   private var ctrl = false
   private val ctrlKey = Button(context)
@@ -94,7 +99,38 @@ class TerminalPanel(context: Context, private val tabs: Workspace.Tabs) : Linear
     terminal.isFocusableInTouchMode = true
     terminal.keepScreenOn = true
     terminal.setBackgroundColor(BACKGROUND)
-    addView(terminal, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(8) })
+
+    linkBar.apply {
+      orientation = HORIZONTAL
+      gravity = Gravity.CENTER_VERTICAL
+      visibility = GONE
+      background = rounded(Color.rgb(28, 40, 56))
+      setPadding(dp(10), dp(4), dp(4), dp(4))
+    }
+    linkText.apply {
+      setTextColor(ACCENT)
+      textSize = 15f
+      isSingleLine = true
+      ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
+    }
+    linkBar.addView(linkText, LayoutParams(0, LayoutParams.WRAP_CONTENT, 1f))
+    linkBar.addView(smallButton("Open") { openLink() }, headerParams())
+    linkCopy.text = "Copy"
+    styleButton(linkCopy)
+    linkCopy.setOnClickListener { link?.let { copy(it); linkCopy.text = "Copied" } }
+    linkBar.addView(linkCopy, headerParams())
+    linkBar.addView(smallButton("✕") { hideLink() }, headerParams())
+    addView(linkBar, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) })
+
+    // The line picker covers the terminal while you choose what to copy.
+    val screen = android.widget.FrameLayout(context)
+    screen.addView(terminal, android.widget.FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    picker.visibility = GONE
+    picker.onCopy = { text -> copy(text) }
+    picker.onToPrompt = { text -> appendToPrompt(text) }
+    picker.onClose = { terminal.requestFocus() }
+    screen.addView(picker, android.widget.FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+    addView(screen, LayoutParams(LayoutParams.MATCH_PARENT, 0, 1f).apply { topMargin = dp(8) })
 
     val keys = LinearLayout(context).apply { orientation = HORIZONTAL }
     fun key(label: String, onClick: () -> Unit) =
@@ -117,6 +153,8 @@ class TerminalPanel(context: Context, private val tabs: Workspace.Tabs) : Linear
     key("↑") { send(KeyEvent.KEYCODE_DPAD_UP) }
     key("→") { send(KeyEvent.KEYCODE_DPAD_RIGHT) }
     key("Enter") { send(KeyEvent.KEYCODE_ENTER) }
+    key("Copy") { openPicker() }
+    key("Paste") { paste() }
     key("A−") { setFont(fontSp - 1) }
     key("A+") { setFont(fontSp + 1) }
     key("⌨") { showKeyboard() }
@@ -347,6 +385,62 @@ class TerminalPanel(context: Context, private val tabs: Workspace.Tabs) : Linear
     refresh()
   }
 
+  /** If the tap is on a link, offers to open or copy it and returns true. */
+  private fun linkAt(e: MotionEvent): Boolean {
+    val emulator = terminal.currentSession?.emulator ?: return false
+    val (column, row) = terminal.getColumnAndRow(e, true).let { it[0] to it[1] }
+    val url = Links.at(emulator.screen, emulator.mColumns, column, row) ?: return false
+    link = url
+    linkText.text = url
+    linkCopy.text = "Copy"
+    linkBar.visibility = VISIBLE
+    return true
+  }
+
+  private fun hideLink() {
+    link = null
+    linkBar.visibility = GONE
+    terminal.requestFocus()
+  }
+
+  /** In the system browser: it handles sign-ins, and reaches servers running in Linux on localhost. */
+  private fun openLink() {
+    val url = link ?: return
+    try {
+      context.startActivity(
+          android.content.Intent(android.content.Intent.ACTION_VIEW, android.net.Uri.parse(url))
+              .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK))
+      hideLink()
+    } catch (e: Exception) {
+      linkText.text = "No app opens this link · Copy it instead"
+    }
+  }
+
+  private fun copy(text: String) {
+    val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+    cm.setPrimaryClip(android.content.ClipData.newPlainText("terminal", text))
+  }
+
+  private fun paste() {
+    val cm = context.getSystemService(android.content.ClipboardManager::class.java)
+    val text = cm.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString() ?: return
+    if (text.isEmpty()) return
+    Workspace.noteInput(tabs.selected)
+    terminal.currentSession?.emulator?.paste(text)
+  }
+
+  private fun openPicker() {
+    val emulator = terminal.currentSession?.emulator ?: return
+    hideLink()
+    picker.show(emulator.screen.transcriptTextWithFullLinesJoined, fontSp.toFloat())
+  }
+
+  private fun appendToPrompt(text: String) {
+    val current = prompt.text.toString()
+    setPrompt(if (current.isBlank()) text else current.trimEnd() + "\n" + text)
+    prompt.requestFocus()
+  }
+
   /** Smaller text fits more lines and columns; the size is kept for next time. */
   private fun setFont(size: Int) {
     fontSp = size.coerceIn(MIN_FONT_SP, MAX_FONT_SP)
@@ -417,7 +511,10 @@ class TerminalPanel(context: Context, private val tabs: Workspace.Tabs) : Linear
   // TerminalViewClient
   override fun onScale(scale: Float): Float = 1f
 
-  override fun onSingleTapUp(e: MotionEvent?) = showKeyboard()
+  override fun onSingleTapUp(e: MotionEvent?) {
+    if (e != null && linkAt(e)) return
+    showKeyboard()
+  }
 
   override fun shouldBackButtonBeMappedToEscape() = false
 

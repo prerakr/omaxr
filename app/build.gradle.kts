@@ -59,6 +59,8 @@ dependencies {
   implementation(libs.meta.spatial.sdk.isdk)
   implementation(libs.meta.spatial.sdk.mruk)
   implementation(libs.kotlinx.serialization.json)
+
+  testImplementation(libs.junit)
 }
 
 spatial { allowUsageDataCollection.set(false) }
