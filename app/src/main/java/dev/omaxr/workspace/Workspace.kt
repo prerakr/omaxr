@@ -87,6 +87,26 @@ object Workspace : TerminalSessionClient {
     main.post { stateListeners.forEach { it() } }
   }
 
+  /** Set by the panel while it is showing; debug builds use it to start voice input over adb. */
+  var listenRequest: (() -> Unit)? = null
+
+  /**
+   * Sends a prompt to whatever is in the foreground of the terminal: Claude Code when it is running,
+   * otherwise the shell. A paste, so the agent takes multi-line text as one prompt, then Enter.
+   * Call on the main thread.
+   */
+  fun sendPrompt(text: String) {
+    val s = sessionOrStart()
+    if (text.isNotEmpty()) s.emulator?.paste(text) ?: s.write(text)
+    // Give the app a moment to take the paste before Enter, so Enter isn't read as part of it.
+    main.postDelayed({ s.write("\r") }, 120)
+  }
+
+  /** Starts Claude Code in the terminal. Needs Arch Linux and Claude Code installed. */
+  fun startClaude() {
+    sessionOrStart().write("claude\r")
+  }
+
   /** The session, started on first use. Call on the main thread. */
   fun sessionOrStart(): TerminalSession = session ?: startSession()
 

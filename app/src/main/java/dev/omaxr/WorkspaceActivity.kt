@@ -50,6 +50,8 @@ class WorkspaceActivity : AppSystemActivity() {
     if (!BuildConfig.DEBUG || intent == null) return
     if (intent.getBooleanExtra("install", false)) Workspace.installLinux()
     if (intent.getBooleanExtra("restart", false)) Workspace.restartSession()
+    intent.getStringExtra("prompt")?.let { Workspace.sendPrompt(it) }
+    if (intent.getBooleanExtra("listen", false)) Workspace.listenRequest?.invoke()
     intent.getStringExtra("type")?.let { text ->
       Workspace.sessionOrStart().write(text.replace("\\n", "\r"))
     }
@@ -85,6 +87,6 @@ class WorkspaceActivity : AppSystemActivity() {
 
   companion object {
     const val TERMINAL_WIDTH_M = 1.2f
-    const val TERMINAL_HEIGHT_M = 0.75f
+    const val TERMINAL_HEIGHT_M = 0.85f
   }
 }

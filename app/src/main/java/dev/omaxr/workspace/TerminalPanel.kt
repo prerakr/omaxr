@@ -1,14 +1,20 @@
 package dev.omaxr.workspace
 
+import android.Manifest
+import android.app.Activity
 import android.content.Context
+import android.content.ContextWrapper
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.graphics.Typeface
 import android.view.Gravity
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.Button
+import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import com.termux.terminal.TerminalSession
@@ -16,9 +22,10 @@ import com.termux.view.TerminalView
 import com.termux.view.TerminalViewClient
 
 /**
- * The terminal panel: a status line with actions, the terminal, and a row of keys the Quest's
- * on-screen keyboard lacks (Esc, Tab, Ctrl, arrows). Plain Android Views, so the Spatial SDK can
- * render it as a panel in the room.
+ * The terminal panel: a status line with actions, the terminal, a row of keys the Quest's on-screen
+ * keyboard lacks (Esc, Tab, Ctrl, arrows), and a prompt bar: speak or type a prompt and send it to
+ * Claude Code running in the terminal. Plain Android Views, so the Spatial SDK can render it as a
+ * panel in the room.
  */
 class TerminalPanel(context: Context) : LinearLayout(context), TerminalViewClient {
   private val terminal = TerminalView(context, null)
@@ -26,6 +33,17 @@ class TerminalPanel(context: Context) : LinearLayout(context), TerminalViewClien
   private val action = Button(context)
   private var ctrl = false
   private val ctrlKey = Button(context)
+  private val claude = Button(context)
+  private val mic = Button(context)
+  private val prompt = EditText(context)
+  private val sendButton = Button(context)
+  private val voice =
+      Voice(
+          context,
+          onPartial = { setPrompt(it) },
+          onFinal = { setPrompt(it) },
+          onState = { listening, message -> showListening(listening, message) },
+      )
 
   private val onState = { refresh() }
   private val onScreen = { s: TerminalSession -> if (s == terminal.currentSession) terminal.onScreenUpdated() }
@@ -78,12 +96,49 @@ class TerminalPanel(context: Context) : LinearLayout(context), TerminalViewClien
     key("→") { send(KeyEvent.KEYCODE_DPAD_RIGHT) }
     key("⌨") { showKeyboard() }
     addView(keys)
+
+    val bar = LinearLayout(context).apply {
+      orientation = HORIZONTAL
+      gravity = Gravity.CENTER_VERTICAL
+    }
+    fun barParams(weight: Float = 0f) =
+        LayoutParams(if (weight > 0f) 0 else LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT, weight).apply {
+          setMargins(dp(3), dp(8), dp(3), 0)
+        }
+    claude.text = "Claude"
+    styleButton(claude)
+    claude.setOnClickListener { Workspace.startClaude(); terminal.requestFocus() }
+    bar.addView(claude, barParams())
+    mic.text = MIC
+    styleButton(mic)
+    mic.textSize = 20f
+    mic.setOnClickListener { onMic() }
+    bar.addView(mic, barParams())
+    prompt.apply {
+      hint = IDLE_HINT
+      textSize = 18f
+      setTextColor(Color.WHITE)
+      setHintTextColor(Color.rgb(130, 136, 152))
+      background = rounded(Color.rgb(32, 34, 44))
+      setPadding(dp(12), dp(10), dp(12), dp(10))
+      maxLines = 3
+      imeOptions = EditorInfo.IME_ACTION_SEND
+      setRawInputType(EditorInfo.TYPE_CLASS_TEXT or EditorInfo.TYPE_TEXT_FLAG_CAP_SENTENCES)
+      setOnEditorActionListener { _, id, _ -> (id == EditorInfo.IME_ACTION_SEND).also { if (it) submit() } }
+    }
+    bar.addView(prompt, barParams(1f))
+    sendButton.text = "Send"
+    styleButton(sendButton, accent = true)
+    sendButton.setOnClickListener { submit() }
+    bar.addView(sendButton, barParams())
+    addView(bar)
   }
 
   override fun onAttachedToWindow() {
     super.onAttachedToWindow()
     Workspace.stateListeners += onState
     Workspace.screenListeners += onScreen
+    Workspace.listenRequest = { onMic() }
     attach()
     refresh()
   }
@@ -91,6 +146,8 @@ class TerminalPanel(context: Context) : LinearLayout(context), TerminalViewClien
   override fun onDetachedFromWindow() {
     Workspace.stateListeners -= onState
     Workspace.screenListeners -= onScreen
+    if (Workspace.listenRequest != null) Workspace.listenRequest = null
+    voice.destroy()
     super.onDetachedFromWindow()
   }
 
@@ -109,7 +166,45 @@ class TerminalPanel(context: Context) : LinearLayout(context), TerminalViewClien
       Workspace.phase == Workspace.Phase.Failed -> action.show("Retry install")
       else -> action.visibility = GONE
     }
+    claude.visibility = if (Workspace.phase == Workspace.Phase.Ready) VISIBLE else GONE
   }
+
+  private fun onMic() {
+    if (context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+      val activity = context.findActivity()
+      if (activity != null) activity.requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 1)
+      prompt.hint = "Allow the microphone, then tap $MIC again"
+      return
+    }
+    voice.toggle()
+  }
+
+  private fun setPrompt(text: String) {
+    prompt.setText(text)
+    prompt.setSelection(text.length)
+  }
+
+  private fun showListening(listening: Boolean, message: String?) {
+    mic.text = if (listening) "■" else MIC
+    mic.background = rounded(if (listening) Color.rgb(200, 60, 70) else KEY_BACKGROUND)
+    prompt.hint = message ?: if (listening) "Listening…" else IDLE_HINT
+  }
+
+  private fun submit() {
+    val text = prompt.text.toString().trim()
+    if (text.isEmpty()) return
+    if (voice.listening) voice.stop()
+    Workspace.sendPrompt(text)
+    prompt.setText("")
+    terminal.requestFocus()
+  }
+
+  private tailrec fun Context.findActivity(): Activity? =
+      when (this) {
+        is Activity -> this
+        is ContextWrapper -> baseContext.findActivity()
+        else -> null
+      }
 
   private fun Button.show(label: String) {
     text = label
@@ -142,15 +237,17 @@ class TerminalPanel(context: Context) : LinearLayout(context), TerminalViewClien
     b.isAllCaps = false
     b.textSize = 16f
     b.setTextColor(if (accent) Color.rgb(10, 20, 30) else KEY_TEXT)
-    b.background =
-        android.graphics.drawable.GradientDrawable().apply {
-          cornerRadius = dp(8).toFloat()
-          setColor(if (accent) ACCENT else Color.rgb(44, 46, 58))
-        }
+    b.background = rounded(if (accent) ACCENT else KEY_BACKGROUND)
     b.stateListAnimator = null
     b.setPadding(dp(14), dp(6), dp(14), dp(6))
     (b.layoutParams as? MarginLayoutParams)?.setMargins(dp(3), dp(3), dp(3), dp(3))
   }
+
+  private fun rounded(color: Int) =
+      android.graphics.drawable.GradientDrawable().apply {
+        cornerRadius = dp(8).toFloat()
+        setColor(color)
+      }
 
   private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
@@ -160,6 +257,9 @@ class TerminalPanel(context: Context) : LinearLayout(context), TerminalViewClien
     private val BACKGROUND = Color.rgb(18, 18, 24)
     private val ACCENT = Color.rgb(120, 200, 255)
     private val KEY_TEXT = Color.rgb(220, 226, 240)
+    private val KEY_BACKGROUND = Color.rgb(44, 46, 58)
+    private const val MIC = "🎙"
+    private const val IDLE_HINT = "Ask Claude… type, or tap 🎙 and speak"
   }
 
   // TerminalViewClient
